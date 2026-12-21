@@ -31,6 +31,7 @@ use vte::ansi::NamedColor;
 use vte::ansi::NamedMode;
 use vte::ansi::NamedPrivateMode;
 use vte::ansi::PrivateMode;
+use vte::ansi::PromptMark;
 use vte::ansi::Rgb;
 use vte::ansi::StandardCharset;
 
@@ -1749,6 +1750,11 @@ impl<T: EventListener> Handler for Term<T> {
     }
 
     #[inline]
+    fn prompt_mark(&mut self, mark: PromptMark) {
+        self.event_proxy.send_event(Event::PromptMark(mark));
+    }
+
+    #[inline]
     fn set_title(&mut self, title: Option<String>) {
         trace!("Setting title to '{title:?}'");
 
@@ -2079,6 +2085,25 @@ mod tests {
         term.title = Some("Test".into());
         term.set_title(None);
         assert_eq!(term.title, None);
+    }
+
+    #[test]
+    fn prompt_mark_is_forwarded_as_an_event() {
+        struct Marks(mpsc::Sender<PromptMark>);
+        impl EventListener for Marks {
+            fn send_event(&self, event: Event) {
+                if let Event::PromptMark(mark) = event {
+                    self.0.send(mark).unwrap();
+                }
+            }
+        }
+
+        let (sender, marks) = mpsc::channel();
+        let mut term = Term::new(Config::default(), &TermSize::new(7, 17), Marks(sender));
+        let mut parser = ansi::Processor::<ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, b"\x1b]133;C\x07\x1b]133;D;1\x07");
+
+        assert_eq!(marks.try_iter().collect::<Vec<_>>(), [PromptMark::CommandStart, PromptMark::CommandEnd(Some(1))]);
     }
 
     #[test]

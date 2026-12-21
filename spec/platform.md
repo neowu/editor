@@ -59,6 +59,13 @@ parsing, path sort orders); `util` has none.
   first when a terminal still runs a process: an unfinished task, or a
   foreground job of the shell (the PTY's foreground process group is not the
   shell). Jobs in the background of the shell (`cmd &`) don't count.
+  - A foreground job that is itself a shell (VM, ssh, container) reports its
+    state with `OSC 133` marks: it runs a process only between `C` (command
+    start) and the next `A`/`B`/`D`. fish sends the marks by default; bash and
+    zsh need shell integration.
+  - A mark counts only for the foreground process that held the PTY when it
+    arrived, so the host shell's own marks and those of an earlier job never
+    apply to the current job. A job that sent no marks counts as running.
 - Open and Save As use the system dialogs.
 - Terminals, tasks, and environment capture only understand
   POSIX shells (sh/bash/zsh) and fish. Any other shell is treated as POSIX;

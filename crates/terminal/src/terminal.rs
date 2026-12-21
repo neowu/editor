@@ -885,6 +885,14 @@ impl Terminal {
                 cx.emit(Event::Bell);
             }
             TermEvent::Exit => self.register_task_finished(None, cx),
+            TermEvent::PromptMark(mark) => {
+                // The tab's running dot follows the title event.
+                if let TerminalType::Pty { info, .. } = &self.kind
+                    && info.record_prompt_mark(mark)
+                {
+                    cx.emit(Event::TitleChanged);
+                }
+            }
             TermEvent::Wakeup => {
                 cx.emit(Event::Wakeup);
 

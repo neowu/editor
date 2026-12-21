@@ -17,6 +17,7 @@ use sysinfo::ProcessRefreshKind;
 use sysinfo::ProcessesToUpdate;
 use sysinfo::System;
 use sysinfo::UpdateKind;
+use vte::ansi::PromptMark;
 
 use crate::Event;
 use crate::Terminal;
@@ -58,6 +59,16 @@ fn is_foreground_job(foreground: Pid, foreground_parent: Option<Pid>, child: Pid
     foreground != child && !(child_name == "login" && foreground_parent == Some(child))
 }
 
+/// Whether the foreground job runs a command, going by the last shell integration mark
+/// received while it held the foreground. A job that sent none (or only the host shell's
+/// marks, sent before the job took over) counts as running.
+fn job_runs_command(foreground: Pid, mark: Option<(Pid, PromptMark)>) -> bool {
+    match mark {
+        Some((pid, mark)) if pid == foreground => mark == PromptMark::CommandStart,
+        _ => true,
+    }
+}
+
 /// How long output must be quiet before the foreground process is rechecked.
 const RECHECK_DELAY: Duration = Duration::from_millis(100);
 
@@ -85,6 +96,8 @@ pub(crate) struct PtyProcessInfo {
     refresh_kind: ProcessRefreshKind,
     pid_getter: ProcessIdGetter,
     last_foreground_pid: Mutex<Option<Pid>>,
+    /// The last shell integration mark, with the foreground process that sent it.
+    prompt_mark: Mutex<Option<(Pid, PromptMark)>>,
     pub(crate) current: RwLock<Option<ProcessInfo>>,
     task: Mutex<Option<Task<()>>>,
     /// Output arrived while `task` was checking or waiting.
@@ -114,6 +127,7 @@ impl PtyProcessInfo {
             refresh_kind: process_refresh_kind,
             pid_getter,
             last_foreground_pid: Mutex::new(None),
+            prompt_mark: Mutex::new(None),
             current: RwLock::new(None),
             task: Mutex::new(None),
             woken: AtomicBool::new(false),
@@ -154,15 +168,28 @@ impl PtyProcessInfo {
         unsafe { libc::killpg(pid.as_u32().cast_signed(), libc::SIGTERM) == 0 }
     }
 
-    /// Whether the PTY's foreground process group is a job, not the shell at
-    /// its prompt.
+    /// Whether the PTY's foreground process group is a job, not the shell at its prompt,
+    /// and not a nested shell (VM, ssh) whose marks say it is at its prompt.
     pub(crate) fn has_foreground_job(&self) -> bool {
         let child = self.pid_getter.fallback_pid();
         let Some((foreground, foreground_parent)) = self.refresh().map(|process| (process.pid(), process.parent()))
         else {
             return false;
         };
-        self.get_child().is_some_and(|process| is_foreground_job(foreground, foreground_parent, child, process.name()))
+        job_runs_command(foreground, *self.prompt_mark.lock())
+            && self
+                .get_child()
+                .is_some_and(|process| is_foreground_job(foreground, foreground_parent, child, process.name()))
+    }
+
+    /// Stores a shell integration mark for the current foreground process, returning
+    /// whether that changes if a foreground job counts as running.
+    pub(crate) fn record_prompt_mark(&self, mark: PromptMark) -> bool {
+        let Some(foreground) = self.pid_getter.pid() else {
+            return false;
+        };
+        let previous = self.prompt_mark.lock().replace((foreground, mark));
+        job_runs_command(foreground, previous) != job_runs_command(foreground, Some((foreground, mark)))
     }
 
     fn load(&self) -> Option<ProcessInfo> {
@@ -254,6 +281,39 @@ mod tests {
         assert!(!is_foreground_job(pid(11), Some(pid(10)), pid(10), login));
         assert!(is_foreground_job(pid(12), Some(pid(11)), pid(10), login));
         assert!(is_foreground_job(pid(12), None, pid(10), login));
+    }
+
+    #[test]
+    fn job_runs_command_follows_the_marks_of_the_foreground_job() {
+        let pid = Pid::from_u32;
+        let job = pid(11);
+        // No marks, or only the host shell's from before the job took the foreground.
+        assert!(job_runs_command(job, None));
+        assert!(job_runs_command(job, Some((pid(10), PromptMark::CommandStart))));
+        assert!(job_runs_command(job, Some((pid(10), PromptMark::PromptStart))));
+        // A nested shell at its prompt, then running a command.
+        assert!(!job_runs_command(job, Some((job, PromptMark::PromptStart))));
+        assert!(!job_runs_command(job, Some((job, PromptMark::PromptEnd))));
+        assert!(job_runs_command(job, Some((job, PromptMark::CommandStart))));
+        assert!(!job_runs_command(job, Some((job, PromptMark::CommandEnd(Some(1))))));
+        // A prompt mark left by an earlier job does not hide a later one.
+        assert!(job_runs_command(pid(12), Some((job, PromptMark::PromptStart))));
+    }
+
+    #[test]
+    fn record_prompt_mark_keeps_a_nested_prompt_after_the_host_command_start() {
+        // An invalid descriptor makes the foreground fall back to this pid.
+        let info = PtyProcessInfo::new(ProcessIdGetter::new(-1, 11));
+        let job = Pid::from_u32(11);
+        assert!(!info.record_prompt_mark(PromptMark::CommandStart));
+        assert!(info.record_prompt_mark(PromptMark::PromptStart));
+        assert!(!info.record_prompt_mark(PromptMark::PromptEnd));
+        assert_eq!(*info.prompt_mark.lock(), Some((job, PromptMark::PromptEnd)));
+        assert!(info.record_prompt_mark(PromptMark::CommandStart));
+        assert!(info.record_prompt_mark(PromptMark::CommandEnd(None)));
+        assert!(!job_runs_command(job, *info.prompt_mark.lock()));
+
+        assert!(!PtyProcessInfo::new(ProcessIdGetter::new(-1, 0)).record_prompt_mark(PromptMark::PromptStart));
     }
 
     #[test]

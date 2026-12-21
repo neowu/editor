@@ -51,6 +51,35 @@ pub struct Hyperlink {
     pub uri: String,
 }
 
+/// A shell integration mark (`OSC 133`, FinalTerm semantic prompts).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum PromptMark {
+    /// `A`: the shell starts drawing its prompt.
+    PromptStart,
+    /// `B`: the prompt ended and the user types a command.
+    PromptEnd,
+    /// `C`: the command starts running.
+    CommandStart,
+    /// `D`: the command finished, with its exit status if the shell reports one.
+    CommandEnd(Option<i32>),
+}
+
+impl PromptMark {
+    /// Parses the parameters after `133`, ignoring options it does not know.
+    fn parse(params: &[&[u8]]) -> Option<PromptMark> {
+        match *params.first()? {
+            b"A" => Some(PromptMark::PromptStart),
+            b"B" => Some(PromptMark::PromptEnd),
+            b"C" => Some(PromptMark::CommandStart),
+            b"D" => {
+                let exit_status = params.get(1).and_then(|status| str::from_utf8(status).ok()?.parse().ok());
+                Some(PromptMark::CommandEnd(exit_status))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq, Copy, Clone, Default, Serialize, Deserialize)]
 pub struct Rgb {
     pub r: u8,
@@ -581,6 +610,9 @@ pub trait Handler {
 
     /// Set mouse cursor icon.
     fn set_mouse_cursor_icon(&mut self, _: CursorIcon) {}
+
+    /// The shell marked a prompt or command boundary.
+    fn prompt_mark(&mut self, _: PromptMark) {}
 
     /// Report current keyboard mode.
     fn report_keyboard_mode(&mut self) {}
@@ -1271,6 +1303,12 @@ where
             // Reset text cursor color.
             b"112" => self.handler.reset_color(NamedColor::Cursor as usize),
 
+            // Shell integration mark.
+            b"133" => match PromptMark::parse(&params[1..]) {
+                Some(mark) => self.handler.prompt_mark(mark),
+                None => unhandled(params),
+            },
+
             _ => unhandled(params),
         }
     }
@@ -1733,6 +1771,7 @@ mod tests {
         identity_reported: bool,
         color: Option<Rgb>,
         reset_colors: Vec<usize>,
+        prompt_marks: Vec<PromptMark>,
     }
 
     impl Handler for MockHandler {
@@ -1764,6 +1803,10 @@ mod tests {
         fn reset_color(&mut self, index: usize) {
             self.reset_colors.push(index);
         }
+
+        fn prompt_mark(&mut self, mark: PromptMark) {
+            self.prompt_marks.push(mark);
+        }
     }
 
     impl Default for MockHandler {
@@ -1775,6 +1818,7 @@ mod tests {
                 identity_reported: false,
                 color: None,
                 reset_colors: Vec::new(),
+                prompt_marks: Vec::new(),
             }
         }
     }
@@ -1949,6 +1993,36 @@ mod tests {
     #[test]
     fn parse_number_too_large() {
         assert_eq!(parse_number(b"321"), None);
+    }
+
+    #[test]
+    fn prompt_mark_parse_reads_the_kind_and_exit_status() {
+        assert_eq!(PromptMark::parse(&[b"A", b"click_events=1"]), Some(PromptMark::PromptStart));
+        assert_eq!(PromptMark::parse(&[b"B"]), Some(PromptMark::PromptEnd));
+        assert_eq!(PromptMark::parse(&[b"C", b"cmdline_url=ls"]), Some(PromptMark::CommandStart));
+        assert_eq!(PromptMark::parse(&[b"D"]), Some(PromptMark::CommandEnd(None)));
+        assert_eq!(PromptMark::parse(&[b"D", b"127", b"aid=1"]), Some(PromptMark::CommandEnd(Some(127))));
+        assert_eq!(PromptMark::parse(&[b"D", b"-1"]), Some(PromptMark::CommandEnd(Some(-1))));
+        assert_eq!(PromptMark::parse(&[b"D", b"err=1"]), Some(PromptMark::CommandEnd(None)));
+        assert_eq!(PromptMark::parse(&[b"P", b"k=i"]), None);
+        assert_eq!(PromptMark::parse(&[b"AB"]), None);
+        assert_eq!(PromptMark::parse(&[]), None);
+    }
+
+    #[test]
+    fn parse_osc133_prompt_marks() {
+        let bytes: &[u8] =
+            b"\x1b]133;A;click_events=1\x07\x1b]133;B\x1b\\\x1b]133;C;cmdline_url=ls\x07\x1b]133;D;2\x07\x1b]133\x07\x1b]133;Z\x07";
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MockHandler::default();
+
+        parser.advance(&mut handler, bytes);
+
+        assert_eq!(
+            handler.prompt_marks,
+            [PromptMark::PromptStart, PromptMark::PromptEnd, PromptMark::CommandStart, PromptMark::CommandEnd(Some(2)),]
+        );
     }
 
     #[test]

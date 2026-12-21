@@ -5,6 +5,7 @@ use std::fmt::Formatter;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
+use vte::ansi::PromptMark;
 use vte::ansi::Rgb;
 
 /// Terminal event.
@@ -43,6 +44,9 @@ pub enum Event {
     /// Terminal bell ring.
     Bell,
 
+    /// The shell marked a prompt or command boundary (`OSC 133`).
+    PromptMark(PromptMark),
+
     /// Shutdown request.
     Exit,
 
@@ -64,6 +68,7 @@ impl Debug for Event {
             Event::ResetTitle => write!(f, "ResetTitle"),
             Event::Wakeup => write!(f, "Wakeup"),
             Event::Bell => write!(f, "Bell"),
+            Event::PromptMark(mark) => write!(f, "PromptMark({mark:?})"),
             Event::Exit => write!(f, "Exit"),
             Event::ChildExit(status) => write!(f, "ChildExit({status:?})"),
         }
