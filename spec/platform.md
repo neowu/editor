@@ -66,6 +66,20 @@ parsing, path sort orders); `util` has none.
   - A mark counts only for the foreground process that held the PTY when it
     arrived, so the host shell's own marks and those of an earlier job never
     apply to the current job. A job that sent no marks counts as running.
+- Terminals follow the Program Status Protocol (`OSC 7501`, revision 0.4):
+  parsing, limits and records as specified, and the feature detection reply is
+  a bare `OSC 7501 ; ? ST` with the query's terminator.
+  - A terminal shows one record: the most pressing (blocked, error, done,
+    working, idle), the latest of equals.
+  - `working`, `blocked` and `idle` records are dropped when a shell prompt
+    starts (`OSC 133 ; A`), when the terminal's process exits, and when the
+    foreground returns to the shell (for shells without marks). `done` and
+    `error` stay until the user acknowledges them (`ui-layout.md`).
+  - `OSC 9;4` progress is not mapped to a record.
+- System notifications (`App::show_system_notification`) go through
+  `UNUserNotificationCenter`, asking for permission on first use, and show
+  even while the app is frontmost. Without an app bundle (a `cargo run`
+  build) or without permission the Dock icon bounces once instead.
 - Open and Save As use the system dialogs.
 - Terminals, tasks, and environment capture only understand
   POSIX shells (sh/bash/zsh) and fish. Any other shell is treated as POSIX;

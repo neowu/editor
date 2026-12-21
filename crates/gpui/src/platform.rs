@@ -161,6 +161,12 @@ pub trait Platform: 'static {
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
+    /// Posts to the system's notification center, replacing the notification with the same `id`.
+    /// Where the system refuses (no app bundle, or the user declined) it asks some other way.
+    fn show_notification(&self, id: &str, title: &str, body: &str);
+    fn dismiss_notification(&self, id: &str);
+    /// Registers the callback invoked with a notification's id when the user clicks it.
+    fn on_notification_clicked(&self, callback: Box<dyn FnMut(String)>);
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system resumes from sleep.

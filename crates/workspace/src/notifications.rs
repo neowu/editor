@@ -20,6 +20,7 @@ use gpui::Context;
 use gpui::DismissEvent;
 use gpui::ElementId;
 use gpui::Entity;
+use gpui::EntityId;
 use gpui::EventEmitter;
 use gpui::FluentBuilder as _;
 use gpui::FocusHandle;
@@ -109,7 +110,7 @@ impl NotificationId {
     }
 
     /// Builds a `NotificationId` out of the given string.
-    pub(crate) const fn named(id: SharedString) -> Self {
+    pub const fn named(id: SharedString) -> Self {
         Self::Named(id)
     }
 }
@@ -213,15 +214,27 @@ impl Workspace {
         });
 
         if toast.autohide {
+            let shown = self.toast_view(&toast.id);
             cx.spawn(async move |workspace, cx| {
                 cx.background_executor().timer(Duration::from_millis(5000)).await;
-                workspace.update(cx, |workspace, cx| workspace.dismiss_toast(&toast.id, cx)).ok();
+                workspace
+                    .update(cx, |workspace, cx| {
+                        // A later toast with the same id keeps its own lifetime.
+                        if workspace.toast_view(&toast.id) == shown {
+                            workspace.dismiss_toast(&toast.id, cx);
+                        }
+                    })
+                    .ok();
             })
             .detach();
         }
     }
 
-    fn dismiss_toast(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
+    fn toast_view(&self, id: &NotificationId) -> Option<EntityId> {
+        self.notifications.iter().find(|(shown, _)| shown == id).map(|(_, view)| view.entity_id())
+    }
+
+    pub fn dismiss_toast(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
         self.dismiss_notification(id, cx);
     }
 

@@ -34,6 +34,7 @@ use vte::ansi::PrivateMode;
 use vte::ansi::PromptMark;
 use vte::ansi::Rgb;
 use vte::ansi::StandardCharset;
+use vte::program_status::ProgramStatusReport;
 
 use crate::event::ClipboardType;
 use crate::event::Event;
@@ -1418,6 +1419,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.mode = TermMode::default();
 
         self.event_proxy.send_event(Event::CursorBlinkingChange);
+        self.event_proxy.send_event(Event::ProgramStatus(ProgramStatusReport { id: String::new(), status: None }));
     }
 
     #[inline]
@@ -1752,6 +1754,17 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn prompt_mark(&mut self, mark: PromptMark) {
         self.event_proxy.send_event(Event::PromptMark(mark));
+    }
+
+    #[inline]
+    fn program_status(&mut self, report: ProgramStatusReport) {
+        self.event_proxy.send_event(Event::ProgramStatus(report));
+    }
+
+    // The reply goes through the same queue as the `CSI c` one, which keeps their order.
+    #[inline]
+    fn program_status_query(&mut self, terminator: &str) {
+        self.event_proxy.send_event(Event::PtyWrite(format!("\x1b]7501;?{terminator}")));
     }
 
     #[inline]
@@ -2104,6 +2117,48 @@ mod tests {
         parser.advance(&mut term, b"\x1b]133;C\x07\x1b]133;D;1\x07");
 
         assert_eq!(marks.try_iter().collect::<Vec<_>>(), [PromptMark::CommandStart, PromptMark::CommandEnd(Some(1))]);
+    }
+
+    #[test]
+    fn program_status_is_forwarded_and_cleared_by_a_full_reset() {
+        struct Reports(mpsc::Sender<ProgramStatusReport>);
+        impl EventListener for Reports {
+            fn send_event(&self, event: Event) {
+                if let Event::ProgramStatus(report) = event {
+                    self.0.send(report).unwrap();
+                }
+            }
+        }
+
+        let (sender, reports) = mpsc::channel();
+        let mut term = Term::new(Config::default(), &TermSize::new(7, 17), Reports(sender));
+        let mut parser = ansi::Processor::<ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, b"\x1b]7501;state=done:id=build\x07\x1b[!p\x1bc");
+
+        let reports = reports.try_iter().collect::<Vec<_>>();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].id, "build");
+        assert!(reports[0].status.is_some());
+        assert_eq!(reports[1], ProgramStatusReport { id: String::new(), status: None });
+    }
+
+    #[test]
+    fn program_status_query_is_answered_before_device_attributes() {
+        struct Replies(mpsc::Sender<String>);
+        impl EventListener for Replies {
+            fn send_event(&self, event: Event) {
+                if let Event::PtyWrite(text) = event {
+                    self.0.send(text).unwrap();
+                }
+            }
+        }
+
+        let (sender, replies) = mpsc::channel();
+        let mut term = Term::new(Config::default(), &TermSize::new(7, 17), Replies(sender));
+        let mut parser = ansi::Processor::<ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, b"\x1b]7501;?\x1b\\\x1b[c\x1b]7501;?\x07");
+
+        assert_eq!(replies.try_iter().collect::<Vec<_>>(), ["\x1b]7501;?\x1b\\", "\x1b[?6c", "\x1b]7501;?\x07"]);
     }
 
     #[test]

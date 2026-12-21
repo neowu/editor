@@ -277,7 +277,14 @@ impl Workspace {
             .into_iter()
             .flat_map(|pane| pane.read(cx).items())
             .any(|item| item.has_running_process(cx));
-        if mem::replace(&mut self.terminal_has_running_process, running) != running {
+        let attention = self
+            .terminal_panes()
+            .into_iter()
+            .flat_map(|pane| pane.read(cx).items())
+            .filter_map(|item| item.attention(cx))
+            .max();
+        let running_changed = mem::replace(&mut self.terminal_has_running_process, running) != running;
+        if mem::replace(&mut self.terminal_attention, attention) != attention || running_changed {
             cx.notify();
         }
     }

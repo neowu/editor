@@ -24,6 +24,7 @@ mod events;
 mod font;
 mod metal_atlas;
 mod metal_renderer;
+mod notification;
 mod ns;
 mod open_type;
 mod pasteboard;

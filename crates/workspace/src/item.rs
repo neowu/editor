@@ -58,6 +58,24 @@ impl Default for SaveOptions {
     }
 }
 
+/// Why an item wants the user to look at it, the more pressing last.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Debug)]
+pub enum ItemAttention {
+    /// Work there finished and its result was not seen yet.
+    Finished,
+    /// Something there cannot go on, or failed, until the user acts.
+    NeedsUser,
+}
+
+impl ItemAttention {
+    pub(crate) const fn color(self) -> Color {
+        match self {
+            ItemAttention::Finished => Color::Success,
+            ItemAttention::NeedsUser => Color::Warning,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Debug)]
 pub enum ItemEvent {
     CloseItem,
@@ -177,6 +195,10 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     /// Whether closing this item would kill a process, so closing asks first.
     fn has_running_process(&self, _: &App) -> bool {
         false
+    }
+    /// What here waits for the user to look, shown where the item itself may be out of sight.
+    fn attention(&self, _: &App) -> Option<ItemAttention> {
+        None
     }
     fn capability(&self, _: &App) -> Capability {
         Capability::ReadWrite
@@ -349,6 +371,7 @@ pub trait ItemHandle: 'static + Send {
     fn to_any_view(&self) -> AnyView;
     fn is_dirty(&self, cx: &App) -> bool;
     fn has_running_process(&self, cx: &App) -> bool;
+    fn attention(&self, cx: &App) -> Option<ItemAttention>;
     fn capability(&self, cx: &App) -> Capability;
     fn has_deleted_file(&self, cx: &App) -> bool;
     fn has_conflict(&self, cx: &App) -> bool;
@@ -623,6 +646,10 @@ impl<T: Item> ItemHandle for Entity<T> {
         self.read(cx).has_running_process(cx)
     }
 
+    fn attention(&self, cx: &App) -> Option<ItemAttention> {
+        self.read(cx).attention(cx)
+    }
+
     fn capability(&self, cx: &App) -> Capability {
         self.read(cx).capability(cx)
     }
@@ -820,5 +847,17 @@ mod tests {
         assert_eq!(params(true, true).icon_color(), Color::Muted);
         assert_eq!(params(false, false).icon_color(), Color::Muted);
         assert_eq!(params(false, true).icon_color(), Color::Muted);
+    }
+
+    #[test]
+    fn item_attention_orders_by_how_pressing_it_is() {
+        use super::ItemAttention;
+        assert!(ItemAttention::NeedsUser > ItemAttention::Finished);
+        assert_eq!(
+            [ItemAttention::NeedsUser, ItemAttention::Finished].into_iter().max(),
+            Some(ItemAttention::NeedsUser)
+        );
+        assert_eq!(ItemAttention::Finished.color(), Color::Success);
+        assert_eq!(ItemAttention::NeedsUser.color(), Color::Warning);
     }
 }

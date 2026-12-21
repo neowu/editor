@@ -45,6 +45,7 @@ use crate::Pane;
 use crate::Workspace;
 use crate::WorkspaceMode;
 use crate::dock::Dock;
+use crate::item::ItemAttention;
 use crate::pane::top_row_icon_button;
 
 /// `CARD_GAP`, the folder tab bar's 10px inset, then the start slot's 6px padding.
@@ -83,6 +84,7 @@ struct WindowHeaderState {
     has_repository: bool,
     has_terminal_mode: bool,
     terminal_running: bool,
+    terminal_attention: Option<ItemAttention>,
 }
 
 impl WindowHeaderState {
@@ -95,6 +97,7 @@ impl WindowHeaderState {
             has_repository: project.read(cx).active_repository(cx).is_some(),
             has_terminal_mode: workspace.supports_terminal_mode(cx),
             terminal_running: workspace.terminal_has_running_process,
+            terminal_attention: workspace.terminal_attention,
         }
     }
 }
@@ -257,10 +260,13 @@ fn switchable_modes(has_repository: bool, has_terminal_mode: bool) -> Vec<Worksp
     .collect()
 }
 
-/// The dot on `mode`'s button: red on Terminal while one of its terminals runs
-/// a process, in every mode, so a job left running there stays in sight.
-fn mode_indicator(mode: WorkspaceMode, terminal_running: bool) -> Option<Color> {
-    (mode == WorkspaceMode::Terminal && terminal_running).then_some(Color::Error)
+/// The dot on `mode`'s button, in every mode, for what goes on in Terminal out of sight: a
+/// terminal that waits for the user or finished its work, else red while one runs a process.
+fn mode_indicator(mode: WorkspaceMode, terminal_running: bool, attention: Option<ItemAttention>) -> Option<Color> {
+    if mode != WorkspaceMode::Terminal {
+        return None;
+    }
+    attention.map(ItemAttention::color).or_else(|| terminal_running.then_some(Color::Error))
 }
 
 /// Top-row icon buttons on a faint track so the modes read as one control; the shown mode is
@@ -281,7 +287,7 @@ fn render_mode_switch(state: WindowHeaderState, modes: &[WorkspaceMode]) -> impl
             .icon_color(Color::Muted)
             .toggle_state(shown)
             .selected_style(ButtonStyle::Filled)
-            .when_some(mode_indicator(mode, state.terminal_running), |this, color| {
+            .when_some(mode_indicator(mode, state.terminal_running, state.terminal_attention), |this, color| {
                 this.indicator(Indicator::dot().color(color))
             })
             .tooltip(move |_window, cx| Tooltip::for_action(label, tooltip_action.as_ref(), cx))
@@ -467,10 +473,16 @@ mod tests {
         use ui::Color;
 
         use crate::WorkspaceMode;
-        assert_eq!(mode_indicator(WorkspaceMode::Terminal, true), Some(Color::Error));
-        assert_eq!(mode_indicator(WorkspaceMode::Terminal, false), None);
-        assert_eq!(mode_indicator(WorkspaceMode::Editor, true), None);
-        assert_eq!(mode_indicator(WorkspaceMode::GitHistory, true), None);
+        use crate::item::ItemAttention;
+        assert_eq!(mode_indicator(WorkspaceMode::Terminal, true, None), Some(Color::Error));
+        assert_eq!(mode_indicator(WorkspaceMode::Terminal, false, None), None);
+        assert_eq!(mode_indicator(WorkspaceMode::Editor, true, Some(ItemAttention::NeedsUser)), None);
+        assert_eq!(mode_indicator(WorkspaceMode::GitHistory, true, None), None);
+        assert_eq!(mode_indicator(WorkspaceMode::Terminal, true, Some(ItemAttention::Finished)), Some(Color::Success));
+        assert_eq!(
+            mode_indicator(WorkspaceMode::Terminal, false, Some(ItemAttention::NeedsUser)),
+            Some(Color::Warning)
+        );
     }
 
     #[test]

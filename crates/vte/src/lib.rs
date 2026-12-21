@@ -7,6 +7,7 @@ mod params;
 mod plain_text;
 
 pub mod ansi;
+pub mod program_status;
 pub(crate) use params::Params;
 pub use params::ParamsIter;
 pub use plain_text::strip_ansi_text;

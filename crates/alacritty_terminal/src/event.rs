@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use vte::ansi::PromptMark;
 use vte::ansi::Rgb;
+use vte::program_status::ProgramStatusReport;
 
 /// Terminal event.
 #[derive(Clone)]
@@ -47,6 +48,9 @@ pub enum Event {
     /// The shell marked a prompt or command boundary (`OSC 133`).
     PromptMark(PromptMark),
 
+    /// A program reported its status (`OSC 7501`), or a full reset cleared every record.
+    ProgramStatus(ProgramStatusReport),
+
     /// Shutdown request.
     Exit,
 
@@ -69,6 +73,7 @@ impl Debug for Event {
             Event::Wakeup => write!(f, "Wakeup"),
             Event::Bell => write!(f, "Bell"),
             Event::PromptMark(mark) => write!(f, "PromptMark({mark:?})"),
+            Event::ProgramStatus(report) => write!(f, "ProgramStatus({report:?})"),
             Event::Exit => write!(f, "Exit"),
             Event::ChildExit(status) => write!(f, "ChildExit({status:?})"),
         }

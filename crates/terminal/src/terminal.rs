@@ -104,14 +104,18 @@ use vte::ansi::CursorShape;
 use vte::ansi::CursorStyle;
 use vte::ansi::NamedColor;
 use vte::ansi::Processor;
+use vte::ansi::PromptMark;
 use vte::ansi::StdSyncHandler;
+use vte::program_status::ProgramStatus;
 
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
 use crate::process::Child;
+use crate::program_status::ProgramStatusRecords;
 
 mod mappings;
 mod process;
+mod program_status;
 mod pty_info;
 
 /// Set by headless hosts (e.g. the eval CLI) where PTY allocation fails with `ENOTTY`;
@@ -314,6 +318,8 @@ fn insert_ed_terminal_env(env: &mut FxHashMap<String, String>) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     TitleChanged,
+    /// [`Terminal::program_status`] changed.
+    ProgramStatusChanged,
     OutputReplaced,
     CloseTerminal,
     Bell,
@@ -676,6 +682,8 @@ impl TerminalBuilder {
                     }]
                 }),
                 pending_cwd_boundary: None,
+                program_status_records: ProgramStatusRecords::default(),
+                program_status: None,
             };
 
             Ok(TerminalBuilder { terminal, events_rx })
@@ -793,6 +801,9 @@ pub struct Terminal {
     background_executor: BackgroundExecutor,
     cwd_history: Vec<CwdHistoryEntry>,
     pending_cwd_boundary: Option<i32>,
+    program_status_records: ProgramStatusRecords,
+    /// The record of `program_status_records` that most needs the user.
+    program_status: Option<ProgramStatus>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -885,7 +896,13 @@ impl Terminal {
                 cx.emit(Event::Bell);
             }
             TermEvent::Exit => self.register_task_finished(None, cx),
+            TermEvent::ProgramStatus(report) => {
+                self.update_program_status(cx, |records| records.apply(report));
+            }
             TermEvent::PromptMark(mark) => {
+                if mark == PromptMark::PromptStart {
+                    self.update_program_status(cx, ProgramStatusRecords::program_ended);
+                }
                 // The tab's running dot follows the title event.
                 if let TerminalType::Pty { info, .. } = &self.kind
                     && info.record_prompt_mark(mark)
@@ -1627,6 +1644,33 @@ impl Terminal {
         }
     }
 
+    /// What the programs here last reported (`OSC 7501`): the record that most needs the user.
+    pub const fn program_status(&self) -> Option<&ProgramStatus> {
+        self.program_status.as_ref()
+    }
+
+    /// The user has seen the terminal: finished work stops being reported.
+    pub fn acknowledge_program_status(&mut self, cx: &mut Context<Self>) {
+        self.update_program_status(cx, ProgramStatusRecords::acknowledge);
+    }
+
+    fn update_program_status(&mut self, cx: &mut Context<Self>, update: impl FnOnce(&mut ProgramStatusRecords)) {
+        update(&mut self.program_status_records);
+        let status = self.program_status_records.most_urgent();
+        if self.program_status != status {
+            self.program_status = status;
+            cx.emit(Event::ProgramStatusChanged);
+        }
+    }
+
+    /// A shell without `OSC 133` marks shows a program's end only by taking the foreground back.
+    pub(crate) fn foreground_process_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.has_running_process() {
+            self.update_program_status(cx, ProgramStatusRecords::program_ended);
+        }
+        cx.emit(Event::TitleChanged);
+    }
+
     /// Whether an unfinished task or a foreground job of the shell runs here.
     pub fn has_running_process(&self) -> bool {
         match (&self.task, &self.kind) {
@@ -1768,6 +1812,7 @@ impl Terminal {
         if let Some(e) = exit_status {
             self.child_exited = Some(e);
         }
+        self.update_program_status(cx, ProgramStatusRecords::program_ended);
         let Some(task) = &mut self.task else {
             // Close on any user-initiated exit, even non-zero, but keep a shell that failed to
             // spawn (it never got keyboard input) open so the user sees the error.

@@ -631,6 +631,27 @@ impl App {
         })
     }
 
+    /// Posts a notification to the system's notification center, replacing the one with the
+    /// same `id`. Without an app bundle or the user's permission, the Dock icon bounces instead.
+    pub fn show_system_notification(&self, id: &str, title: &str, body: &str) {
+        self.platform.show_notification(id, title, body);
+    }
+
+    pub fn dismiss_system_notification(&self, id: &str) {
+        self.platform.dismiss_notification(id);
+    }
+
+    /// Sets the handler called with a system notification's id when the user clicks it,
+    /// replacing the previous one.
+    pub fn on_system_notification_clicked(&self, mut callback: impl FnMut(&str, &mut App) + 'static) {
+        let this = Weak::clone(&self.this);
+        self.platform.on_notification_clicked(Box::new(move |id| {
+            if let Some(app) = this.upgrade() {
+                callback(&id, &mut app.borrow_mut());
+            }
+        }));
+    }
+
     /// Instructs the platform to activate the application by bringing it to the foreground.
     pub fn activate(&self, ignoring_other_apps: bool) {
         self.platform.activate(ignoring_other_apps);

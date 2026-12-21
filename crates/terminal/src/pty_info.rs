@@ -19,7 +19,6 @@ use sysinfo::System;
 use sysinfo::UpdateKind;
 use vte::ansi::PromptMark;
 
-use crate::Event;
 use crate::Terminal;
 
 #[derive(Clone, Copy)]
@@ -245,7 +244,7 @@ impl PtyProcessInfo {
                         if let Some(cwd) = new_cwd {
                             terminal.record_cwd_change(cwd);
                         }
-                        cx.emit(Event::TitleChanged);
+                        terminal.foreground_process_changed(cx);
                     })
                     .ok();
                 }

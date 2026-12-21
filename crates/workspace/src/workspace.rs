@@ -143,6 +143,7 @@ use worktree::Worktree;
 use crate::docks::adjust_active_dock_size_by_px;
 use crate::docks::adjust_open_docks_size_by_px;
 use crate::docks::px_with_ui_font_fallback;
+use crate::item::ItemAttention;
 use crate::item::ItemBufferKind;
 use crate::mode::DockMotion;
 use crate::mode::GIT_HISTORY_SIDEBAR_WIDTH;
@@ -302,6 +303,16 @@ impl Toast {
 
     pub const fn autohide(mut self) -> Self {
         self.autohide = true;
+        self
+    }
+
+    /// Adds a button labelled `label` that runs `on_click`.
+    pub fn on_click(
+        mut self,
+        label: impl Into<Cow<'static, str>>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some((label.into(), Arc::new(on_click)));
         self
     }
 }
@@ -524,6 +535,8 @@ pub struct Workspace {
     terminal_layout: TerminalLayout,
     /// Whether a terminal mode terminal runs a process, as of its last tab change.
     terminal_has_running_process: bool,
+    /// The most pressing [`ItemAttention`] of the terminal mode terminals, refreshed likewise.
+    terminal_attention: Option<ItemAttention>,
     terminal_mode_view: Entity<ModeView>,
     window_header: Entity<window_header::WindowHeader>,
 
@@ -756,6 +769,7 @@ impl Workspace {
             active_terminal_pane: terminal_pane,
             terminal_layout: TerminalLayout::Pending(None),
             terminal_has_running_process: false,
+            terminal_attention: None,
             terminal_mode_view,
             window_header,
 

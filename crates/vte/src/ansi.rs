@@ -27,6 +27,7 @@ use serde::Serialize;
 
 use crate::Params;
 use crate::ParamsIter;
+use crate::program_status::ProgramStatusReport;
 
 /// Maximum time before a synchronized update is aborted.
 const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -613,6 +614,12 @@ pub trait Handler {
 
     /// The shell marked a prompt or command boundary.
     fn prompt_mark(&mut self, _: PromptMark) {}
+
+    /// A program reported its status (`OSC 7501`).
+    fn program_status(&mut self, _: ProgramStatusReport) {}
+
+    /// A program asks whether `OSC 7501` is supported.
+    fn program_status_query(&mut self, _terminator: &str) {}
 
     /// Report current keyboard mode.
     fn report_keyboard_mode(&mut self) {}
@@ -1309,6 +1316,18 @@ where
                 None => unhandled(params),
             },
 
+            // Program status.
+            b"7501" => {
+                let body = params[1..].join(&b';');
+                if body.trim_ascii() == b"?" {
+                    self.handler.program_status_query(terminator);
+                } else if let Some(report) = ProgramStatusReport::parse(&body) {
+                    self.handler.program_status(report);
+                } else {
+                    unhandled(params);
+                }
+            }
+
             _ => unhandled(params),
         }
     }
@@ -1741,6 +1760,7 @@ mod C0 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::program_status::ProgramState;
 
     #[derive(Default)]
     pub(super) struct TestSyncHandler {
@@ -1772,6 +1792,8 @@ mod tests {
         color: Option<Rgb>,
         reset_colors: Vec<usize>,
         prompt_marks: Vec<PromptMark>,
+        program_status_reports: Vec<ProgramStatusReport>,
+        program_status_queries: Vec<String>,
     }
 
     impl Handler for MockHandler {
@@ -1807,6 +1829,14 @@ mod tests {
         fn prompt_mark(&mut self, mark: PromptMark) {
             self.prompt_marks.push(mark);
         }
+
+        fn program_status(&mut self, report: ProgramStatusReport) {
+            self.program_status_reports.push(report);
+        }
+
+        fn program_status_query(&mut self, terminator: &str) {
+            self.program_status_queries.push(terminator.to_owned());
+        }
     }
 
     impl Default for MockHandler {
@@ -1819,6 +1849,8 @@ mod tests {
                 color: None,
                 reset_colors: Vec::new(),
                 prompt_marks: Vec::new(),
+                program_status_reports: Vec::new(),
+                program_status_queries: Vec::new(),
             }
         }
     }
@@ -2023,6 +2055,22 @@ mod tests {
             handler.prompt_marks,
             [PromptMark::PromptStart, PromptMark::PromptEnd, PromptMark::CommandStart, PromptMark::CommandEnd(Some(2)),]
         );
+    }
+
+    #[test]
+    fn parse_osc7501_program_status() {
+        let bytes: &[u8] = b"\x1b]7501;state=working:app=brew\x07\x1b]7501;state=clear:id=a/b\x1b\\\x1b]7501;state=paused\x07\x1b]7501\x07\x1b]7501;?\x07\x1b]7501; ? \x1b\\";
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MockHandler::default();
+
+        parser.advance(&mut handler, bytes);
+
+        assert_eq!(handler.program_status_reports.len(), 2);
+        assert_eq!(handler.program_status_reports[0].id, "");
+        assert_eq!(handler.program_status_reports[0].status.as_ref().unwrap().state, ProgramState::Working);
+        assert_eq!(handler.program_status_reports[1], ProgramStatusReport { id: "a/b".to_owned(), status: None });
+        assert_eq!(handler.program_status_queries, ["\x07", "\x1b\\"]);
     }
 
     #[test]

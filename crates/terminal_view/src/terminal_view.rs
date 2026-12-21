@@ -64,6 +64,7 @@ use gpui::Window;
 use gpui::anchored;
 use gpui::deferred;
 use gpui::div;
+use program_status::ProgramStatusNotifier;
 use project::Project;
 use project::search::SearchQuery;
 use task::SpawnInTerminal;
@@ -104,6 +105,7 @@ use workspace::Pane;
 use workspace::Workspace;
 use workspace::WorkspaceActions;
 use workspace::item::Item;
+use workspace::item::ItemAttention;
 use workspace::item::ItemBufferKind;
 use workspace::item::ItemEvent;
 use workspace::item::TabContentParams;
@@ -117,6 +119,7 @@ use workspace::searchable::SearchableItemHandle;
 use workspace::searchable::SeedQuery;
 use worktree::ProjectEntryId;
 
+mod program_status;
 mod terminal_element;
 mod terminal_mode;
 pub mod terminal_panel;
@@ -132,6 +135,7 @@ const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 pub fn init(workspace_actions: &mut WorkspaceActions, cx: &mut App) {
     terminal_panel::init(workspace_actions);
     terminal_mode::init(cx);
+    program_status::init(cx);
 }
 
 ///A terminal view, maintains the PTY's file handles and communicates with the terminal.
@@ -142,6 +146,7 @@ pub(crate) struct TerminalView {
     focus_handle: FocusHandle,
     //Currently using iTerm bell, show bell emoji in tab until input is received
     has_bell: bool,
+    status_notifier: ProgramStatusNotifier,
     context_menu: Option<(Entity<ContextMenu>, GpuiPoint<Pixels>, Subscription)>,
     blink_manager: Entity<BlinkManager>,
     custom_title: Option<String>,
@@ -197,12 +202,15 @@ impl TerminalView {
         let blink_manager = cx.new(|_| BlinkManager::new(CURSOR_BLINK_INTERVAL, true));
 
         cx.observe(&blink_manager, |_, _, cx| cx.notify()).detach();
+        let view_id = cx.entity_id();
+        cx.on_release(move |_, cx| program_status::view_released(view_id, cx)).detach();
 
         Self {
             terminal,
             workspace: workspace_handle,
             project,
             has_bell: false,
+            status_notifier: ProgramStatusNotifier::default(),
             focus_handle,
             context_menu: None,
             blink_manager,
@@ -331,8 +339,10 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// The user typed here, so they have seen the bell and what the program finished.
     fn clear_bell(&mut self, cx: &mut Context<TerminalView>) {
         self.has_bell = false;
+        self.terminal.update(cx, Terminal::acknowledge_program_status);
         cx.emit(Event::Wakeup);
     }
 
@@ -677,8 +687,9 @@ impl TerminalView {
     }
 
     fn focus_in(&self, window: &Window, cx: &mut Context<Self>) {
-        self.terminal.update(cx, |terminal, _| {
+        self.terminal.update(cx, |terminal, cx| {
             terminal.focus_in();
+            terminal.acknowledge_program_status(cx);
         });
 
         self.blink_manager.update(cx, BlinkManager::enable);
@@ -745,6 +756,11 @@ fn subscribe_for_terminal_events(
             }
 
             Event::TitleChanged => {
+                cx.emit(ItemEvent::UpdateTab);
+            }
+
+            Event::ProgramStatusChanged => {
+                terminal_view.program_status_changed(window, cx);
                 cx.emit(ItemEvent::UpdateTab);
             }
 
@@ -913,11 +929,13 @@ impl Item for TerminalView {
             let terminal = self.terminal().read(cx);
             let title = terminal.title(false);
             let pid = terminal.pid_getter()?.fallback_pid();
+            let status = terminal.program_status().map(program_status::tooltip_line);
 
             move |_, _| {
                 v_flex()
                     .gap_1()
                     .child(Label::new(title.clone()))
+                    .children(status.clone().map(Label::new))
                     .child(h_flex().flex_grow_1().child(Divider::horizontal()))
                     .child(Label::new(format!("Process ID (PID): {pid}")).color(Color::Muted).size(LabelSize::Small))
                     .into_any_element()
@@ -948,7 +966,10 @@ impl Item for TerminalView {
                     }
                 }
             },
-            None => (icons::TERMINAL, params.icon_color(), None),
+            None => match terminal.program_status().and_then(|status| program_status::tab_icon(status.state)) {
+                Some((icon, color)) => (icon, color, None),
+                None => (icons::TERMINAL, params.icon_color(), None),
+            },
         };
 
         let view = self.self_handle.upgrade();
@@ -1150,6 +1171,10 @@ impl Item for TerminalView {
 
     fn has_running_process(&self, cx: &App) -> bool {
         self.terminal.read(cx).has_running_process()
+    }
+
+    fn attention(&self, cx: &App) -> Option<ItemAttention> {
+        program_status::attention(self.terminal.read(cx).program_status()?.state)
     }
 
     fn has_conflict(&self, _cx: &App) -> bool {

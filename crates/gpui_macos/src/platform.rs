@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use block2::DynBlock;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use exception::Exception;
@@ -68,7 +69,9 @@ use crate::AppleDispatcher;
 use crate::MacDisplay;
 use crate::MacWindow;
 use crate::events::key_to_menu_equivalent;
+use crate::notification;
 use crate::ns::NSInteger;
+use crate::ns::NSUInteger;
 use crate::ns::array_iter;
 use crate::ns::autorelease_pool;
 use crate::ns::drain;
@@ -192,6 +195,18 @@ define_class!(
         fn on_system_wake_(&self, notification: id) {
             on_system_wake(self, notification);
         }
+
+        // Without this the system hides banners while the app is frontmost.
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn will_present_notification(&self, _center: id, _notification: id, completion: &DynBlock<dyn Fn(NSUInteger)>) {
+            completion.call((NOTIFICATION_PRESENTATION_OPTIONS,));
+        }
+
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        fn did_receive_notification_response(&self, _center: id, response: &AnyObject, completion: &DynBlock<dyn Fn()>) {
+            notification_clicked(self, response);
+            completion.call(());
+        }
     }
 );
 
@@ -208,6 +223,7 @@ struct MacPlatformState {
     general_pasteboard: Option<Pasteboard>,
     find_pasteboard: Option<Pasteboard>,
     reopen: Option<Box<dyn FnMut()>>,
+    notification_clicked: Option<Box<dyn FnMut(String)>>,
     on_displays_changed: Option<Box<dyn FnMut()>>,
     on_system_sleep: Option<Box<dyn FnMut()>>,
     on_system_wake: Option<Box<dyn FnMut()>>,
@@ -275,6 +291,7 @@ impl MacPlatform {
             general_pasteboard: Pasteboard::general(),
             find_pasteboard: Pasteboard::find(),
             reopen: None,
+            notification_clicked: None,
             quit: None,
             menu_command: None,
             validate_menu_command: None,
@@ -780,6 +797,18 @@ impl Platform for MacPlatform {
         self.0.lock().reopen = Some(callback);
     }
 
+    fn show_notification(&self, id: &str, title: &str, body: &str) {
+        notification::show(id, title, body);
+    }
+
+    fn dismiss_notification(&self, id: &str) {
+        notification::dismiss(id);
+    }
+
+    fn on_notification_clicked(&self, callback: Box<dyn FnMut(String)>) {
+        self.0.lock().notification_clicked = Some(callback);
+    }
+
     fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>) {
         self.0.lock().menu_command = Some(callback);
     }
@@ -934,6 +963,8 @@ fn did_finish_launching(this: &AnyObject, _: id) {
             object: nil
         ];
 
+        notification::set_delegate(this);
+
         let observer = this;
         let platform = get_mac_platform(this);
         let callback = {
@@ -983,6 +1014,29 @@ fn should_handle_reopen(this: &AnyObject, _: id, has_open_windows: bool) {
             callback();
             platform.0.lock().reopen.get_or_insert(callback);
         }
+    }
+}
+
+/// `UNNotificationPresentationOptionSound | List | Banner`.
+const NOTIFICATION_PRESENTATION_OPTIONS: NSUInteger = 2 | 8 | 16;
+
+/// `response` is a `UNNotificationResponse`.
+fn notification_clicked(this: &AnyObject, response: &AnyObject) {
+    let id = unsafe {
+        let notification: *mut AnyObject = msg_send![response, notification];
+        let request: *mut AnyObject = msg_send![notification, request];
+        let identifier: Option<Retained<objc2_foundation::NSString>> = msg_send![request, identifier];
+        identifier.map(|identifier| identifier.to_string())
+    };
+    let Some(id) = id else {
+        return;
+    };
+    let platform = unsafe { get_mac_platform(this) };
+    let mut lock = platform.0.lock();
+    if let Some(mut callback) = lock.notification_clicked.take() {
+        drop(lock);
+        callback(id);
+        platform.0.lock().notification_clicked.get_or_insert(callback);
     }
 }
 

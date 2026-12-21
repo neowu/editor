@@ -87,8 +87,10 @@ any other. The revision says where the copy started, not what it tracks.
 - Added, with no upstream counterpart: `term::hyperlinks` (the URL or path
   under a grid point), `Term::clear_keeping_cursor_line`, `tty::SignalMask`
   with the `child_signal_mask` argument of `tty::new`, `Clone` on
-  `grid::Indexed`, `vte::strip_ansi_text`, and `OSC 133` shell integration
-  marks (`Handler::prompt_mark`, `Event::PromptMark`).
+  `grid::Indexed`, `vte::strip_ansi_text`, `OSC 133` shell integration
+  marks (`Handler::prompt_mark`, `Event::PromptMark`), and `OSC 7501` program
+  status (`vte::program_status`, `Handler::program_status`,
+  `Handler::program_status_query`, `Event::ProgramStatus`).
 - Upstream's ref tests live in `test/alacritty_terminal_test`.
 
 ## Subsystems

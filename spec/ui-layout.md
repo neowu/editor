@@ -291,6 +291,26 @@ changes to GPUI's clipping. Theme: see `theme.md`.
   The workspace caches the flag and rechecks it only on a terminal's tab
   change or add/remove. A terminal checks its foreground process on output and
   again after 100ms of quiet output.
+- A program's status (`OSC 7501`, `platform.md`) shows where the user is not
+  looking. The tab icon turns into a green check (done), an amber warning
+  (blocked) or a red cross (error), and the tab's tooltip adds a status line.
+  The Terminal button's dot turns amber (blocked or error) or green (done)
+  for terminal mode terminals, ahead of the red running dot.
+- `done`, `blocked` and `error` also notify, once per change of state, kind
+  or message, unless the terminal has focus in the active window:
+  - window active: a toast naming the program, its message and the tab, with
+    a "Show Terminal" button. A `done` toast hides itself; the others stay
+    until the state changes.
+  - window not active: a system notification; a click activates the window
+    and shows the terminal. It is withdrawn when the state changes.
+  - "Show Terminal" switches to the mode that holds the tab (the panel opens
+    in Editor mode), activates the tab and focuses it.
+  - `done` after less than 2s of `working`/`blocked` stays quiet (the limit
+    on what a fast program can raise outside the terminal).
+  - Text from a report is shortened and loses direction overrides and
+    invisible formatting characters before it is shown.
+- Focusing a terminal or typing into it acknowledges `done` and `error`:
+  their records are dropped, and with them the marks.
 - Editor panes have no terminals (`NewCenterTerminal` is gone; they refuse
   dropped terminal tabs).
 
