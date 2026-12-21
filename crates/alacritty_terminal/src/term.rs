@@ -55,6 +55,7 @@ use crate::term::selection::SelectionRange;
 use crate::term::selection::SelectionType;
 
 mod color;
+pub mod hyperlinks;
 pub mod search;
 pub mod selection;
 
@@ -103,7 +104,6 @@ bitflags! {
         const REPORT_ALL_KEYS_AS_ESC  = 1 << 21;
         // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
-        // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
@@ -334,7 +334,7 @@ impl<T> Term<T> {
     }
 
     /// Convert range between two points to a String.
-    pub fn bounds_to_string(&self, start: Point, end: Point) -> String {
+    fn bounds_to_string(&self, start: Point, end: Point) -> String {
         let mut res = String::new();
 
         for line in (start.line.0..=end.line.0).map(Line::from) {
@@ -417,11 +417,6 @@ impl<T> Term<T> {
     /// Access to the raw grid data structure.
     pub const fn grid(&self) -> &Grid<Cell> {
         &self.grid
-    }
-
-    /// Mutable access to the raw grid data structure.
-    pub const fn grid_mut(&mut self) -> &mut Grid<Cell> {
-        &mut self.grid
     }
 
     /// Resize terminal to new dimensions.
@@ -562,7 +557,7 @@ impl<T> Term<T> {
     }
 
     /// Jump to the end of a wide cell.
-    pub fn expand_wide(&self, mut point: Point, direction: Direction) -> Point {
+    fn expand_wide(&self, mut point: Point, direction: Direction) -> Point {
         let flags = self.grid[point.line][point.column].flags;
 
         match direction {
@@ -592,6 +587,27 @@ impl<T> Term<T> {
     #[inline]
     fn semantic_escape_chars(&self) -> &str {
         &self.config.semantic_escape_chars
+    }
+
+    /// Drops scrollback and everything on screen except the cursor's line, which moves to the top.
+    pub fn clear_keeping_cursor_line(&mut self)
+    where
+        T: EventListener,
+    {
+        self.clear_screen(ansi::ClearMode::Saved);
+
+        let cursor = self.grid.cursor.point;
+        self.grid.reset_region(..cursor.line);
+
+        let line = self.grid[cursor.line][..Column(self.grid.columns())].to_vec();
+        for (index, cell) in line.into_iter().enumerate() {
+            self.grid[Line(0)][Column(index)] = cell;
+        }
+
+        self.grid.cursor.point.line = Line(0);
+        if self.screen_lines() > 1 {
+            self.grid.reset_region(Line(1)..);
+        }
     }
 
     /// Active terminal cursor style.
@@ -1980,6 +1996,22 @@ mod tests {
     }
 
     #[test]
+    fn clear_keeping_cursor_line_moves_it_to_the_top() {
+        let text = |term: &Term<VoidListener>, line: i32| term.grid[Line(line)][..].iter().map(|cell| cell.c).collect();
+        let mut term = mock_term("one\r\ntwo\r\nthree");
+        term.grid.scroll_up(&(Line(0)..Line(3)), 1);
+        assert_eq!(term.history_size(), 1);
+        term.grid.cursor.point = Point::new(Line(1), Column(2));
+
+        term.clear_keeping_cursor_line();
+
+        assert_eq!(term.history_size(), 0);
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(2)));
+        let lines: [String; 3] = [text(&term, 0), text(&term, 1), text(&term, 2)];
+        assert_eq!(lines, ["three", "     ", "     "]);
+    }
+
+    #[test]
     fn clear_saved_lines() {
         let size = TermSize::new(7, 17);
         let mut term = Term::new(Config::default(), &size, VoidListener);
@@ -2085,7 +2117,7 @@ mod tests {
     fn block_selection_works() {
         let size = TermSize::new(5, 5);
         let mut term = Term::new(Config::default(), &size, VoidListener);
-        let grid = term.grid_mut();
+        let grid = &mut term.grid;
         for i in 1..4 {
             grid[Line(i)][Column(0)].c = '"';
 
@@ -2238,7 +2270,7 @@ mod tests {
         }
 
         // Change display_offset to topmost.
-        term.grid_mut().scroll_display(Scroll::Top);
+        term.grid.scroll_display(Scroll::Top);
 
         // Scrollable amount to bottom is 11.
         term.scroll_display(Scroll::PageDown);
@@ -2365,7 +2397,7 @@ mod tests {
     fn simple_selection_works() {
         let size = TermSize::new(5, 5);
         let mut term = Term::new(Config::default(), &size, VoidListener);
-        let grid = term.grid_mut();
+        let grid = &mut term.grid;
         for i in 0..4 {
             if i == 1 {
                 continue;

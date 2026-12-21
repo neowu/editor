@@ -176,11 +176,51 @@ fn default_shell_command(shell: &str, user: &str, home: &str) -> Command {
     login_command
 }
 
-/// Create a new TTY and return a handle to interact with it.
-pub fn new(config: &Options, window_size: WindowSize, window_id: u64) -> Result<Pty, IoError> {
+/// A thread's signal mask, captured on one thread to be given to PTY children spawned on another.
+#[derive(Clone, Copy)]
+pub struct SignalMask(libc::sigset_t);
+
+impl SignalMask {
+    /// The calling thread's signal mask.
+    pub fn current() -> Result<Self, IoError> {
+        Self::swap(ptr::null())
+    }
+
+    /// Sets the calling thread's signal mask, returning the previous one.
+    fn set(&self) -> Result<Self, IoError> {
+        Self::swap(&raw const self.0)
+    }
+
+    fn swap(new: *const libc::sigset_t) -> Result<Self, IoError> {
+        let mut previous = MaybeUninit::<libc::sigset_t>::uninit();
+        // `pthread_sigmask` may only write part of `sigset_t`; start from an empty set.
+        if unsafe { libc::sigemptyset(previous.as_mut_ptr()) } != 0 {
+            return Err(IoError::last_os_error());
+        }
+        let result = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, new, previous.as_mut_ptr()) };
+        if result != 0 {
+            return Err(IoError::from_raw_os_error(result));
+        }
+        Ok(Self(unsafe { previous.assume_init() }))
+    }
+}
+
+/// Create a new TTY. The child inherits the spawning thread's signal mask, so
+/// `child_signal_mask` is swapped in on this thread for the spawn.
+pub fn new(
+    config: &Options,
+    window_size: WindowSize,
+    window_id: u64,
+    child_signal_mask: Option<SignalMask>,
+) -> Result<Pty, IoError> {
     let pty = openpty(None, Some(&window_size.to_winsize()))?;
     let (master, slave) = (pty.controller, pty.user);
-    from_fd(config, window_id, master, slave)
+    let previous_mask = child_signal_mask.as_ref().map(SignalMask::set).transpose()?;
+    let pty = from_fd(config, window_id, master, slave);
+    if let Some(previous_mask) = previous_mask {
+        previous_mask.set()?;
+    }
+    pty
 }
 
 /// Create a new TTY from a PTY's file descriptors.
@@ -399,6 +439,42 @@ unsafe fn set_nonblocking(fd: c_int) -> Result<(), IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signal_mask_set_returns_the_previous_mask() {
+        let is_blocked = |mask: &SignalMask| unsafe { libc::sigismember(&raw const mask.0, libc::SIGUSR2) } == 1;
+
+        let original = SignalMask::current().unwrap();
+        assert!(!is_blocked(&original));
+
+        let mut blocking = original;
+        unsafe {
+            libc::sigaddset(&raw mut blocking.0, libc::SIGUSR2);
+        }
+        assert!(!is_blocked(&blocking.set().unwrap()));
+        assert!(is_blocked(&SignalMask::current().unwrap()));
+
+        assert!(is_blocked(&original.set().unwrap()));
+        assert!(!is_blocked(&SignalMask::current().unwrap()));
+    }
+
+    #[test]
+    fn new_restores_the_spawning_threads_signal_mask() {
+        let options = Options {
+            shell: Some(crate::tty::Shell::new("/bin/sh".to_owned(), vec!["-c".to_owned(), "exit 0".to_owned()])),
+            ..Options::default()
+        };
+        let window_size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+        let before = SignalMask::current().unwrap();
+        let mut child_mask = before;
+        unsafe {
+            libc::sigaddset(&raw mut child_mask.0, libc::SIGUSR2);
+        }
+
+        let _pty = new(&options, window_size, 0, Some(child_mask)).unwrap();
+        let after = SignalMask::current().unwrap();
+        assert_eq!(unsafe { libc::sigismember(&raw const after.0, libc::SIGUSR2) }, 0);
+    }
 
     #[test]
     fn get_pw_entry_works() {

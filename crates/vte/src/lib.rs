@@ -4,10 +4,12 @@ use core::mem::MaybeUninit;
 use core::str;
 
 mod params;
+mod plain_text;
 
 pub mod ansi;
 pub(crate) use params::Params;
 pub use params::ParamsIter;
+pub use plain_text::strip_ansi_text;
 
 const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC_PARAMS: usize = 16;

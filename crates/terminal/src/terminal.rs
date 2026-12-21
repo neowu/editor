@@ -4,13 +4,8 @@ use std::cmp;
 use std::cmp::min;
 use std::collections::VecDeque;
 use std::env;
-use std::fmt;
-use std::fmt::Formatter;
-use std::iter;
 use std::mem;
-use std::ops::BitOr;
-use std::ops::BitOrAssign;
-use std::ops::Deref;
+use std::os::fd::AsRawFd as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -19,7 +14,39 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use alacritty_terminal::index::Dimensions as _;
+use alacritty_terminal::event::Event as TermEvent;
+use alacritty_terminal::event::EventListener;
+use alacritty_terminal::event::Notify as _;
+use alacritty_terminal::event::WindowSize;
+use alacritty_terminal::event_loop::EventLoop;
+use alacritty_terminal::event_loop::Msg;
+use alacritty_terminal::event_loop::Notifier;
+use alacritty_terminal::grid::Grid;
+use alacritty_terminal::grid::Indexed;
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::grid::cell::Cell;
+use alacritty_terminal::index::Column;
+use alacritty_terminal::index::Dimensions;
+use alacritty_terminal::index::Direction;
+use alacritty_terminal::index::Point;
+use alacritty_terminal::index::Side;
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::Config;
+use alacritty_terminal::term::RenderableCursor;
+use alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS;
+use alacritty_terminal::term::Term;
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::hyperlinks::HyperlinkMatch;
+use alacritty_terminal::term::hyperlinks::RegexSearches;
+use alacritty_terminal::term::hyperlinks::hyperlink_at;
+use alacritty_terminal::term::search::Match;
+use alacritty_terminal::term::search::RegexIter;
+use alacritty_terminal::term::search::RegexSearch;
+use alacritty_terminal::term::selection::Selection;
+use alacritty_terminal::term::selection::SelectionRange;
+use alacritty_terminal::term::selection::SelectionType;
+use alacritty_terminal::tty;
+use alacritty_terminal::tty::SignalMask;
 use async_channel::Receiver;
 use async_channel::Sender;
 use async_macos::yield_now;
@@ -73,49 +100,16 @@ use task::SpawnInTerminal;
 use theme::Theme;
 use util::truncate_and_trailoff;
 use vte::ansi::Color;
-use vte::ansi::Handler;
+use vte::ansi::CursorShape;
+use vte::ansi::CursorStyle;
 use vte::ansi::NamedColor;
 use vte::ansi::Processor;
-use vte::ansi::Rgb;
 use vte::ansi::StdSyncHandler;
 
-use crate::alacritty::AlacrittyCell;
-use crate::alacritty::AlacrittyHyperlink;
-use crate::alacritty::AlacrittySearch;
-use crate::alacritty::AlacrittyTerm;
-use crate::alacritty::AlacrittyTermConfig;
-use crate::alacritty::AlacrittyTermLock;
-use crate::alacritty::HyperlinkMatch;
-use crate::alacritty::PtySender;
-use crate::alacritty::RegexSearches;
-use crate::alacritty::apply_config;
-use crate::alacritty::clear_saved_screen;
-use crate::alacritty::current_child_signal_mask;
-use crate::alacritty::display_offset;
-use crate::alacritty::find_from_terminal_point;
-use crate::alacritty::full_content_range;
-use crate::alacritty::has_text_at;
-use crate::alacritty::make_content;
-use crate::alacritty::new_term;
-use crate::alacritty::open_pty;
-use crate::alacritty::pty_options;
-use crate::alacritty::pty_term_config;
-use crate::alacritty::resize;
-use crate::alacritty::screen_lines;
-use crate::alacritty::scroll_display;
-use crate::alacritty::scroll_to_point;
-use crate::alacritty::search_matches;
-use crate::alacritty::selection_text;
-use crate::alacritty::set_default_cursor_style;
-use crate::alacritty::set_selection as set_term_selection;
-use crate::alacritty::spawn_event_loop;
-use crate::alacritty::total_lines;
-use crate::alacritty::update_selection as update_term_selection;
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
 use crate::process::Child;
 
-mod alacritty;
 mod mappings;
 mod process;
 mod pty_info;
@@ -133,65 +127,6 @@ impl HeadlessTerminal {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Scroll {
-    Delta(i32),
-    PageUp,
-    PageDown,
-    Top,
-    Bottom,
-}
-
-#[derive(Clone, Debug)]
-pub struct Search {
-    search: AlacrittySearch,
-}
-
-#[derive(Clone, Debug)]
-struct Selection {
-    ty: SelectionType,
-    start: SelectionAnchor,
-    end: SelectionAnchor,
-    head: Point,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct SelectionAnchor {
-    point: Point,
-    side: SelectionSide,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SelectionSide {
-    Left,
-    Right,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SelectionType {
-    Simple,
-    Semantic,
-    Lines,
-}
-
-impl Selection {
-    const fn new(selection_type: SelectionType, point: Point, side: SelectionSide) -> Self {
-        let anchor = SelectionAnchor { point, side };
-        Self { ty: selection_type, start: anchor, end: anchor, head: point }
-    }
-
-    const fn simple_range(range: Range) -> Self {
-        let mut selection = Self::new(SelectionType::Simple, range.start(), SelectionSide::Left);
-        selection.update(range.end(), SelectionSide::Right);
-        selection
-    }
-
-    const fn update(&mut self, point: Point, side: SelectionSide) {
-        self.end = SelectionAnchor { point, side };
-        self.head = point;
-    }
-}
-
 pub const fn is_default_background_color(color: Color) -> bool {
     matches!(color, Color::Named(NamedColor::Background))
 }
@@ -200,192 +135,18 @@ pub const fn is_app_chosen_exact_color(color: Color) -> bool {
     matches!(color, Color::Spec(_) | Color::Indexed(16..=255))
 }
 
-pub fn strip_ansi_text(input: &[u8]) -> String {
-    let mut handler = PlainAnsiTextHandler::default();
-    let mut processor = Processor::<StdSyncHandler>::default();
-    processor.advance(&mut handler, input);
-    handler.text
-}
-
-#[derive(Default)]
-struct PlainAnsiTextHandler {
-    text: String,
-    line_start: usize,
-}
-
-impl Handler for PlainAnsiTextHandler {
-    fn input(&mut self, c: char) {
-        self.text.push(c);
-    }
-
-    fn linefeed(&mut self) {
-        self.text.push('\n');
-        self.line_start = self.text.len();
-    }
-
-    fn carriage_return(&mut self) {
-        self.text.truncate(self.line_start);
-    }
-
-    fn put_tab(&mut self, count: u16) {
-        self.text.extend(iter::repeat_n('\t', count as usize));
-    }
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct Hyperlink(AlacrittyHyperlink);
-
-#[derive(Default, Debug, Clone, Eq, PartialEq)]
-pub struct Cell {
-    cell: AlacrittyCell,
-}
-
-#[derive(Debug, Clone)]
-pub struct IndexedCell {
-    pub point: Point,
-    pub cell: Cell,
-}
-
-impl Deref for IndexedCell {
-    type Target = Cell;
-
-    #[inline]
-    fn deref(&self) -> &Cell {
-        &self.cell
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Modes(u32);
-
-impl Modes {
-    const NONE: Self = Self(0);
-    pub const APP_CURSOR: Self = Self(1 << 0);
-    pub const APP_KEYPAD: Self = Self(1 << 1);
-    pub const SHOW_CURSOR: Self = Self(1 << 2);
-    pub const LINE_WRAP: Self = Self(1 << 3);
-    pub const ORIGIN: Self = Self(1 << 4);
-    pub const INSERT: Self = Self(1 << 5);
-    pub const LINE_FEED_NEW_LINE: Self = Self(1 << 6);
-    pub const FOCUS_IN_OUT: Self = Self(1 << 7);
-    pub const ALTERNATE_SCROLL: Self = Self(1 << 8);
-    pub const BRACKETED_PASTE: Self = Self(1 << 9);
-    pub const SGR_MOUSE: Self = Self(1 << 10);
-    pub const UTF8_MOUSE: Self = Self(1 << 11);
-    pub const ALT_SCREEN: Self = Self(1 << 12);
-    pub const MOUSE_REPORT_CLICK: Self = Self(1 << 13);
-    pub const MOUSE_DRAG: Self = Self(1 << 14);
-    pub const MOUSE_MOTION: Self = Self(1 << 15);
-    pub const MOUSE_MODE: Self = Self(Self::MOUSE_REPORT_CLICK.0 | Self::MOUSE_DRAG.0 | Self::MOUSE_MOTION.0);
-
-    const fn empty() -> Self {
-        Self::NONE
-    }
-
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    pub const fn intersects(self, other: Self) -> bool {
-        self.0 & other.0 != 0
-    }
-
-    const fn insert(&mut self, other: Self) {
-        self.0 |= other.0;
-    }
-}
-
-impl BitOr for Modes {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
-    }
-}
-
-impl BitOrAssign for Modes {
-    fn bitor_assign(&mut self, rhs: Self) {
-        self.insert(rhs);
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Cursor {
-    pub shape: CursorShape,
-    pub point: Point,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CursorShape {
-    Block,
-    Underline,
-    Bar,
-    HollowBlock,
-    Hidden,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Point {
-    pub line: i32,
-    pub column: usize,
-}
-
-impl Point {
-    const fn new(line: i32, column: usize) -> Self {
-        Self { line, column }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Range {
-    start: Point,
-    end: Point,
-}
-
-impl Range {
-    // lint: expect(unused_pub) terminal_view's search spotlight test builds matches
-    pub const fn new(start: Point, end: Point) -> Self {
-        Self { start, end }
-    }
-
-    pub const fn start(&self) -> Point {
-        self.start
-    }
-
-    pub const fn end(&self) -> Point {
-        self.end
-    }
-
-    pub fn contains(&self, point: Point) -> bool {
-        self.start <= point && point <= self.end
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SelectionRange {
-    start: Point,
-    end: Point,
-    is_block: bool,
-}
-
-impl SelectionRange {
-    pub const fn point_range(self) -> Range {
-        Range::new(self.start, self.end)
-    }
-}
-
 // TODO: Un-pub
 #[derive(Clone)]
 pub struct Content {
-    pub cells: Vec<IndexedCell>,
-    pub mode: Modes,
+    pub cells: Vec<Indexed<Cell>>,
+    pub mode: TermMode,
     total_lines: usize,
     pub display_offset: usize,
     columns: usize,
     screen_lines: usize,
     selection_text: OnceCell<Option<String>>,
     pub selection: Option<SelectionRange>,
-    pub cursor: Cursor,
+    pub cursor: RenderableCursor,
     pub cursor_char: char,
     pub terminal_bounds: TerminalBounds,
     pub last_hovered_word: Option<HoveredWord>,
@@ -404,7 +165,7 @@ enum GridLinesChange {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct HoveredWord {
     word: String,
-    pub word_match: Range,
+    pub word_match: Match,
     pub id: usize,
 }
 
@@ -412,14 +173,14 @@ impl Default for Content {
     fn default() -> Self {
         Content {
             cells: Vec::default(),
-            mode: Modes::default(),
+            mode: TermMode::empty(),
             total_lines: Default::default(),
             display_offset: Default::default(),
             columns: Default::default(),
             screen_lines: Default::default(),
             selection_text: OnceCell::new(),
             selection: Option::default(),
-            cursor: Cursor { shape: CursorShape::Block, point: Point::new(0, 0) },
+            cursor: RenderableCursor { shape: CursorShape::Block, point: Point::default() },
             cursor_char: Default::default(),
             terminal_bounds: TerminalBounds::default(),
             last_hovered_word: None,
@@ -428,6 +189,106 @@ impl Default for Content {
             bottom_row_occupied: false,
         }
     }
+}
+
+fn adjusted_last_hovered_word(grid: &Grid<Cell>, last_content: &Content) -> (Option<HoveredWord>, GridLinesChange) {
+    let grid_size_changed = grid.columns() != last_content.columns || grid.screen_lines() != last_content.screen_lines;
+
+    let Some(total_lines_delta) = grid.total_lines().checked_signed_diff(last_content.total_lines) else {
+        return (None, GridLinesChange::Unchanged);
+    };
+
+    let Some(display_offset_delta) = grid.display_offset().checked_signed_diff(last_content.display_offset) else {
+        return (None, GridLinesChange::Unchanged);
+    };
+
+    let grid_visible_lines_changed = total_lines_delta != display_offset_delta;
+
+    let grid_lines_change = if grid_size_changed || grid_visible_lines_changed {
+        GridLinesChange::Changed
+    } else {
+        GridLinesChange::Unchanged
+    };
+
+    let hovered_word = if let Some(last_hovered_word) = last_content.last_hovered_word.as_ref()
+        && grid_lines_change == GridLinesChange::Unchanged
+    {
+        if total_lines_delta == 0 {
+            // Viewport and content are the same, we can reuse existing match
+            Some(last_hovered_word.clone())
+        } else {
+            // Content is changed, but viewport is shifted the same, reuse
+            // the match, but need to shift the match lines by the same amount.
+            let shift = |point: &Point| Point::new(point.line - display_offset_delta as i32, point.column);
+            let mut adjusted_hovered_word = last_hovered_word.clone();
+            adjusted_hovered_word.word_match =
+                shift(last_hovered_word.word_match.start())..=shift(last_hovered_word.word_match.end());
+
+            Some(adjusted_hovered_word)
+        }
+    } else {
+        None
+    };
+
+    (hovered_word, grid_lines_change)
+}
+
+fn make_content(term: &Term<ZedListener>, last_content: &Content) -> Content {
+    let content = term.renderable_content();
+    let cells: Vec<_> =
+        content.display_iter.map(|cell| Indexed { point: cell.point, cell: cell.cell.clone() }).collect();
+
+    let grid = term.grid();
+    let (last_hovered_word, grid_lines_change) = adjusted_last_hovered_word(grid, last_content);
+
+    let bottom_line = (term.screen_lines() as u32).cast_signed() - 1 - (content.display_offset as u32).cast_signed();
+    let bottom_row_occupied = content.cursor.point.line.0 >= bottom_line
+        || cells.iter().rev().take_while(|cell| cell.point.line.0 >= bottom_line).any(|cell| cell.c != ' ');
+
+    Content {
+        cells,
+        mode: content.mode,
+        total_lines: grid.total_lines(),
+        display_offset: grid.display_offset(),
+        columns: grid.columns(),
+        screen_lines: grid.screen_lines(),
+        selection_text: OnceCell::new(),
+        selection: content.selection,
+        cursor: content.cursor,
+        cursor_char: grid[content.cursor.point].c,
+        terminal_bounds: last_content.terminal_bounds,
+        last_hovered_word,
+        grid_lines_change,
+        scrolled_to_bottom: content.display_offset == 0,
+        bottom_row_occupied,
+    }
+}
+
+fn has_text_at(term: &Term<ZedListener>, point: Point) -> bool {
+    let c = term.grid()[point].c;
+    !c.is_whitespace() && c != '\0'
+}
+
+/// A selection covering `range`, and the point its head is at.
+const fn simple_selection(range: &Match) -> (Selection, Point) {
+    let mut selection = Selection::new(SelectionType::Simple, *range.start(), Side::Left);
+    selection.update(*range.end(), Side::Right);
+    (selection, *range.end())
+}
+
+fn term_config(scrolling_history: usize) -> Config {
+    Config {
+        scrolling_history,
+        default_cursor_style: default_cursor_style(true),
+        semantic_escape_chars: format!("{SEMANTIC_ESCAPE_CHARS}─"),
+        ..Config::default()
+    }
+}
+
+/// A bar while the terminal has focus, a hollow block otherwise.
+const fn default_cursor_style(focused: bool) -> CursorStyle {
+    let shape = if focused { CursorShape::Beam } else { CursorShape::HollowBlock };
+    CursorStyle { shape, blinking: false }
 }
 
 #[derive(PartialEq, Eq)]
@@ -488,56 +349,28 @@ enum InternalEvent {
     // FocusNextMatch,
     Scroll(Scroll),
     ScrollToPoint(Point),
-    SetSelection(Option<Selection>),
+    SetSelection(Option<(Selection, Point)>),
     UpdateSelection(GpuiPoint<Pixels>),
     FindHyperlink(GpuiPoint<Pixels>, bool),
     ProcessHyperlink(HyperlinkMatch, bool),
     Copy,
 }
 
-type ClipboardFormatter = Arc<dyn Fn(&str) -> String + Sync + Send + 'static>;
-type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
-type TextAreaSizeFormatter = Arc<dyn Fn(TerminalBounds) -> String + Sync + Send + 'static>;
-
-#[derive(Clone)]
-pub(crate) enum TerminalBackendEvent {
-    MouseCursorDirty,
-    Title(String),
-    ResetTitle,
-    ClipboardStore(String),
-    ClipboardLoad(ClipboardFormatter),
-    ColorRequest(usize, ColorFormatter),
-    PtyWrite(String),
-    TextAreaSizeRequest(TextAreaSizeFormatter),
-    CursorBlinkingChange,
-    Wakeup,
-    Bell,
-    Exit,
-    ChildExit(ExitStatus),
-}
-
-impl fmt::Debug for TerminalBackendEvent {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MouseCursorDirty => f.write_str("MouseCursorDirty"),
-            Self::Title(title) => write!(f, "Title({title})"),
-            Self::ResetTitle => f.write_str("ResetTitle"),
-            Self::ClipboardStore(data) => write!(f, "ClipboardStore({data})"),
-            Self::ClipboardLoad(_) => f.write_str("ClipboardLoad"),
-            Self::ColorRequest(index, _) => write!(f, "ColorRequest({index})"),
-            Self::PtyWrite(output) => write!(f, "PtyWrite({output})"),
-            Self::TextAreaSizeRequest(_) => f.write_str("TextAreaSizeRequest"),
-            Self::CursorBlinkingChange => f.write_str("CursorBlinkingChange"),
-            Self::Wakeup => f.write_str("Wakeup"),
-            Self::Bell => f.write_str("Bell"),
-            Self::Exit => f.write_str("Exit"),
-            Self::ChildExit(status) => write!(f, "ChildExit({status})"),
-        }
-    }
-}
-
 enum PtyEvent {
-    Event(TerminalBackendEvent, u64),
+    Event(TermEvent, u64),
+}
+
+/// Sends emulator events to the terminal entity, tagged with the output generation.
+#[derive(Clone)]
+struct ZedListener {
+    sender: UnboundedSender<PtyEvent>,
+    generation: u64,
+}
+
+impl EventListener for ZedListener {
+    fn send_event(&self, event: TermEvent) {
+        self.sender.unbounded_send(PtyEvent::Event(event, self.generation)).ok();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,6 +411,31 @@ impl TerminalBounds {
 
     pub const fn line_height(&self) -> Pixels {
         self.line_height
+    }
+
+    fn window_size(&self) -> WindowSize {
+        WindowSize {
+            num_lines: self.num_lines() as u16,
+            num_cols: self.num_columns() as u16,
+            cell_width: f32::from(self.cell_width) as u16,
+            cell_height: f32::from(self.line_height) as u16,
+        }
+    }
+}
+
+impl Dimensions for TerminalBounds {
+    /// Meant to be the back buffer's length, but only resizing uses this trait and
+    /// never calls it.
+    fn total_lines(&self) -> usize {
+        self.screen_lines()
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.num_lines()
+    }
+
+    fn columns(&self) -> usize {
+        self.num_columns()
     }
 }
 
@@ -675,7 +533,7 @@ impl TerminalBuilder {
         // Headless hosts have no controlling TTY, so PTY setup fails with `ENOTTY`.
         let no_pty = HeadlessTerminal::is_enabled(cx);
 
-        let child_signal_mask = match current_child_signal_mask()
+        let child_signal_mask = match SignalMask::current()
             .map_err(|error| exception!(source = error, "failed to capture terminal child signal mask"))
         {
             Ok(signal_mask) => Some(signal_mask),
@@ -714,13 +572,15 @@ impl TerminalBuilder {
             } else {
                 SCROLL_HISTORY_LINES
             };
-            let config = pty_term_config(scrolling_history);
+            let config = term_config(scrolling_history);
 
             //Spawn a task so the Alacritty EventLoop (or the subprocess reader) can communicate with us
             //TODO: Remove with a bounded sender which can be dispatched on &self
             let (events_tx, events_rx) = unbounded();
             //Set up the terminal...
-            let term = new_term(&config, TerminalBounds::default(), events_tx.clone(), 0);
+            let listener = ZedListener { sender: events_tx.clone(), generation: 0 };
+            let term =
+                Arc::new(FairMutex::new(Term::new(config.clone(), &TerminalBounds::default(), listener.clone())));
 
             // Headless: pump the subprocess's piped output into the same emulator a PTY would feed.
             let (terminal_type, subprocess) = if no_pty {
@@ -748,14 +608,19 @@ impl TerminalBuilder {
                 };
                 (TerminalType::DisplayOnly, Some(subprocess))
             } else {
-                let alacritty_shell = shell_params
-                    .as_ref()
-                    .map(|params| (params.program.clone(), params.args.clone().unwrap_or_default()));
-                let pty_options = pty_options(alacritty_shell, working_directory.clone(), env.clone());
+                let pty_options = tty::Options {
+                    shell: shell_params
+                        .as_ref()
+                        .map(|params| tty::Shell::new(params.program.clone(), params.args.clone().unwrap_or_default())),
+                    working_directory: working_directory.clone(),
+                    drain_on_exit: true,
+                    env: env.clone().into_iter().collect(),
+                };
 
                 // Pass the foreground thread's signal mask so the child spawned from a background
                 // thread doesn't inherit its blocked terminal signals (Ctrl-C).
-                let pty = match open_pty(&pty_options, TerminalBounds::default(), window_id, child_signal_mask) {
+                let window_size = TerminalBounds::default().window_size();
+                let pty = match tty::new(&pty_options, window_size, window_id, child_signal_mask) {
                     Ok(pty) => pty,
                     Err(error) => {
                         let failure = spawn_failure(working_directory.as_deref(), shell_params.as_ref());
@@ -763,12 +628,15 @@ impl TerminalBuilder {
                     }
                 };
 
-                let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
+                let pty_info = PtyProcessInfo::new(ProcessIdGetter::new(pty.file().as_raw_fd(), pty.child().id()));
 
                 //And connect them together
-                let pty_tx = spawn_event_loop(Arc::clone(&term), events_tx, pty, pty_options.drain_on_exit)?;
+                let event_loop = EventLoop::new(Arc::clone(&term), listener, pty, pty_options.drain_on_exit)
+                    .map_err(|error| exception!(source = error, "failed to create event loop"))?;
+                let notifier = Notifier(event_loop.channel());
+                let _io_thread = event_loop.spawn();
 
-                (TerminalType::Pty { resources: PtyResources::Active(pty_tx), info: Arc::new(pty_info) }, None)
+                (TerminalType::Pty { resources: PtyResources::Active(notifier), info: Arc::new(pty_info) }, None)
             };
 
             let terminal = Terminal {
@@ -792,7 +660,7 @@ impl TerminalBuilder {
                 scroll_px: px(0.),
                 next_link_id: 0,
                 selection_phase: SelectionPhase::Ended,
-                hyperlink_regex_searches: RegexSearches::new(),
+                hyperlink_regex_searches: RegexSearches::default(),
                 last_mouse_move_time: Instant::now(),
                 last_hyperlink_search_position: None,
                 mouse_down_hyperlink: None,
@@ -836,7 +704,7 @@ impl TerminalBuilder {
                             event = self.events_rx.next() => {
                                 if let Some(event) = event {
                                     match event {
-                                        PtyEvent::Event(TerminalBackendEvent::Wakeup, generation) => {
+                                        PtyEvent::Event(TermEvent::Wakeup, generation) => {
                                             wakeup = Some(generation);
                                         }
                                         event @ PtyEvent::Event(..) => events.push(event),
@@ -859,7 +727,7 @@ impl TerminalBuilder {
 
                     terminal.update(cx, |this, cx| {
                         if let Some(generation) = wakeup {
-                            this.process_pty_event(PtyEvent::Event(TerminalBackendEvent::Wakeup, generation), cx);
+                            this.process_pty_event(PtyEvent::Event(TermEvent::Wakeup, generation), cx);
                         }
 
                         for event in events {
@@ -878,7 +746,7 @@ impl TerminalBuilder {
 /// Separates retained PTY process metadata from resources needed only while
 /// the terminal is live.
 enum PtyResources {
-    Active(PtySender),
+    Active(Notifier),
     Released,
 }
 
@@ -893,18 +761,18 @@ pub struct Terminal {
     /// subprocess and the task pumping its output into the grid.
     subprocess: Option<SubprocessHandle>,
     completion_tx: Option<Sender<Option<ExitStatus>>>,
-    term: Arc<AlacrittyTermLock>,
-    term_config: AlacrittyTermConfig,
+    term: Arc<FairMutex<Term<ZedListener>>>,
+    term_config: Config,
     output_processor: Option<Processor<StdSyncHandler>>,
     output_events_tx: Option<UnboundedSender<PtyEvent>>,
     output_generation: u64,
     events: VecDeque<InternalEvent>,
     /// This is only used for mouse mode cell change detection.
-    last_mouse: Option<(Point, SelectionSide)>,
+    last_mouse: Option<(Point, Side)>,
     /// Window-relative position of the most recent left mouse-down. Used to
     /// apply a drag threshold before starting a selection (see #58970).
     mouse_down_position: Option<GpuiPoint<Pixels>>,
-    pub matches: Vec<Range>,
+    pub matches: Vec<Match>,
     pub last_content: Content,
     pub selection_head: Option<Point>,
 
@@ -992,14 +860,14 @@ impl Terminal {
         }
     }
 
-    fn process_event(&mut self, event: TerminalBackendEvent, cx: &mut Context<Self>) {
+    fn process_event(&mut self, event: TermEvent, cx: &mut Context<Self>) {
         match event {
-            TerminalBackendEvent::Title(_)
-            | TerminalBackendEvent::ResetTitle
-            | TerminalBackendEvent::CursorBlinkingChange
-            | TerminalBackendEvent::MouseCursorDirty => {}
-            TerminalBackendEvent::ClipboardStore(data) => cx.write_to_clipboard(ClipboardItem::new_string(data)),
-            TerminalBackendEvent::ClipboardLoad(format) => {
+            TermEvent::Title(_)
+            | TermEvent::ResetTitle
+            | TermEvent::CursorBlinkingChange
+            | TermEvent::MouseCursorDirty => {}
+            TermEvent::ClipboardStore(_, data) => cx.write_to_clipboard(ClipboardItem::new_string(data)),
+            TermEvent::ClipboardLoad(_, format) => {
                 self.write_to_pty(
                     match &cx.read_from_clipboard().and_then(|item| item.text()) {
                         // The terminal only supports pasting strings, not images.
@@ -1009,22 +877,22 @@ impl Terminal {
                     .into_bytes(),
                 );
             }
-            TerminalBackendEvent::PtyWrite(out) => self.write_to_pty(out.into_bytes()),
-            TerminalBackendEvent::TextAreaSizeRequest(format) => {
-                self.write_to_pty(format(self.last_content.terminal_bounds).into_bytes());
+            TermEvent::PtyWrite(out) => self.write_to_pty(out.into_bytes()),
+            TermEvent::TextAreaSizeRequest(format) => {
+                self.write_to_pty(format(self.last_content.terminal_bounds.window_size()).into_bytes());
             }
-            TerminalBackendEvent::Bell => {
+            TermEvent::Bell => {
                 cx.emit(Event::Bell);
             }
-            TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
-            TerminalBackendEvent::Wakeup => {
+            TermEvent::Exit => self.register_task_finished(None, cx),
+            TermEvent::Wakeup => {
                 cx.emit(Event::Wakeup);
 
                 if let TerminalType::Pty { info, .. } = &self.kind {
                     info.emit_title_changed_if_changed(cx);
                 }
             }
-            TerminalBackendEvent::ColorRequest(index, format) => {
+            TermEvent::ColorRequest(index, format) => {
                 // Answer here to keep order with other PTY writes (e.g. `OSC 11 ; ? ST` then `CSI c`);
                 // cached colors could be stale right after a "set color" sequence.
 
@@ -1032,7 +900,7 @@ impl Terminal {
                     .unwrap_or_else(|| to_vte_rgb(get_color_at_index(index, theme::theme())));
                 self.write_to_pty(format(color).into_bytes());
             }
-            TerminalBackendEvent::ChildExit(exit_status) => {
+            TermEvent::ChildExit(exit_status) => {
                 self.register_task_finished(Some(exit_status), cx);
             }
         }
@@ -1045,7 +913,7 @@ impl Terminal {
     fn process_terminal_event(
         &mut self,
         event: &InternalEvent,
-        term: &mut AlacrittyTerm,
+        term: &mut Term<ZedListener>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1057,11 +925,13 @@ impl Terminal {
                 let columns_changed = self.last_content.terminal_bounds.num_columns() != new_bounds.num_columns();
                 self.last_content.terminal_bounds = new_bounds;
 
-                if let TerminalType::Pty { resources: PtyResources::Active(pty_tx), .. } = &self.kind {
-                    pty_tx.resize(new_bounds);
+                if let TerminalType::Pty { resources: PtyResources::Active(notifier), .. } = &self.kind
+                    && let Err(error) = notifier.0.send(Msg::Resize(new_bounds.window_size()))
+                {
+                    log::error!("failed to resize pty: {error:#}");
                 }
 
-                resize(term, new_bounds);
+                term.resize(&new_bounds);
                 if columns_changed {
                     self.reset_cwd_history();
                 }
@@ -1072,30 +942,31 @@ impl Terminal {
             }
             InternalEvent::Clear => {
                 trace!("Clearing");
-                clear_saved_screen(term);
+                term.clear_keeping_cursor_line();
                 self.reset_cwd_history();
                 cx.emit(Event::Wakeup);
             }
             InternalEvent::Scroll(scroll) => {
                 trace!("Scrolling: scroll={scroll:?}");
-                scroll_display(term, *scroll);
+                term.scroll_display(*scroll);
                 self.refresh_hovered_word(window, cx);
             }
             InternalEvent::SetSelection(selection) => {
                 trace!("Setting selection: selection={selection:?}");
-                set_term_selection(term, selection.as_ref());
+                term.selection = selection.as_ref().map(|(selection, _)| selection.clone());
 
-                if let Some(selection) = selection {
-                    self.selection_head = Some(selection.head);
+                if let Some((_, head)) = selection {
+                    self.selection_head = Some(*head);
                 }
                 cx.emit(Event::SelectionsChanged);
             }
             InternalEvent::UpdateSelection(position) => {
                 trace!("Updating selection: position={position:?}");
                 let (point, side) =
-                    grid_point_and_side(*position, self.last_content.terminal_bounds, display_offset(term));
+                    grid_point_and_side(*position, self.last_content.terminal_bounds, term.grid().display_offset());
 
-                if update_term_selection(term, point, side) {
+                if let Some(selection) = &mut term.selection {
+                    selection.update(point, side);
                     self.selection_head = Some(point);
                     cx.emit(Event::SelectionsChanged);
                 }
@@ -1103,21 +974,21 @@ impl Terminal {
 
             InternalEvent::Copy => {
                 trace!("Copying selection");
-                if let Some(txt) = selection_text(term) {
+                if let Some(txt) = term.selection_to_string() {
                     cx.write_to_clipboard(ClipboardItem::new_string(txt));
                 }
             }
             InternalEvent::ScrollToPoint(point) => {
                 trace!("Scrolling to point: point={point:?}");
-                scroll_to_point(term, *point);
+                term.scroll_to_point(*point);
                 self.refresh_hovered_word(window, cx);
             }
             InternalEvent::FindHyperlink(position, open) => {
                 trace!("Finding hyperlink at position: position={position:?}, open={open:?}");
 
-                let point = grid_point(*position, self.last_content.terminal_bounds, display_offset(term));
+                let point = grid_point(*position, self.last_content.terminal_bounds, term.grid().display_offset());
 
-                match find_from_terminal_point(term, point, &mut self.hyperlink_regex_searches) {
+                match hyperlink_at(term, point, &mut self.hyperlink_regex_searches) {
                     Some(hyperlink) => {
                         let history_size = term.history_size();
                         self.process_hyperlink(hyperlink, *open, history_size, cx);
@@ -1145,7 +1016,7 @@ impl Terminal {
     ) {
         let HyperlinkMatch { text: maybe_url_or_path, is_url, range } = hyperlink;
         let prev_hovered_word = self.last_content.last_hovered_word.take();
-        let match_line = range.start().line;
+        let match_line = range.start().line.0;
         let working_directory = self.cwd_at_line(match_line, history_size);
 
         let target = if is_url {
@@ -1177,13 +1048,13 @@ impl Terminal {
 
     fn find_hyperlink_at_point(&mut self, point: Point) -> Option<HyperlinkMatch> {
         let term_lock = self.term.lock();
-        find_from_terminal_point(&term_lock, point, &mut self.hyperlink_regex_searches)
+        hyperlink_at(&term_lock, point, &mut self.hyperlink_regex_searches)
     }
 
     fn update_selected_word(
         &mut self,
         prev_word: Option<HoveredWord>,
-        word_match: Range,
+        word_match: Match,
         word: String,
         navigation_target: MaybeNavigationTarget,
         cx: &mut Context<Self>,
@@ -1214,45 +1085,50 @@ impl Terminal {
     /// The selected text as of the first call after the latest sync, which locks the terminal.
     /// Sync doesn't build it, since copying a large selection on every frame is slow.
     pub fn selection_text(&self) -> Option<&str> {
-        self.last_content.selection_text.get_or_init(|| selection_text(&self.term.lock_unfair())).as_deref()
+        self.last_content.selection_text.get_or_init(|| self.term.lock_unfair().selection_to_string()).as_deref()
     }
 
     fn set_cursor_focused(&mut self, focused: bool) {
-        set_default_cursor_style(&mut self.term_config, focused);
-        apply_config(&self.term, &self.term_config);
+        self.term_config.default_cursor_style = default_cursor_style(focused);
+        self.term.lock().set_options(self.term_config.clone());
     }
 
     pub fn total_lines(&self) -> usize {
-        total_lines(&self.term.lock_unfair())
+        self.term.lock_unfair().total_lines()
     }
 
     pub fn viewport_lines(&self) -> usize {
-        screen_lines(&self.term.lock_unfair())
+        self.term.lock_unfair().screen_lines()
     }
 
     pub fn activate_match(&mut self, index: usize) {
-        if let Some(search_match) = self.matches.get(index).copied() {
-            self.set_selection(Some(Selection::simple_range(search_match)));
-            self.events.push_back(InternalEvent::ScrollToPoint(search_match.start()));
+        if let Some(search_match) = self.matches.get(index) {
+            let start = *search_match.start();
+            self.set_selection(Some(simple_selection(search_match)));
+            self.events.push_back(InternalEvent::ScrollToPoint(start));
         }
     }
 
-    pub fn select_matches(&mut self, matches: &[Range]) {
-        let matches_to_select =
-            self.matches.iter().filter(|self_match| matches.contains(self_match)).copied().collect::<Vec<_>>();
+    pub fn select_matches(&mut self, matches: &[Match]) {
+        let matches_to_select = self
+            .matches
+            .iter()
+            .filter(|self_match| matches.contains(self_match))
+            .map(simple_selection)
+            .collect::<Vec<_>>();
         for match_to_select in matches_to_select {
-            self.set_selection(Some(Selection::simple_range(match_to_select)));
+            self.set_selection(Some(match_to_select));
         }
     }
 
     pub fn select_all(&mut self) {
         let term = self.term.lock();
-        let range = full_content_range(&term);
+        let range = Point::new(term.topmost_line(), Column(0))..=Point::new(term.bottommost_line(), term.last_column());
         drop(term);
-        self.set_selection(Some(Selection::simple_range(range)));
+        self.set_selection(Some(simple_selection(&range)));
     }
 
-    fn set_selection(&mut self, selection: Option<Selection>) {
+    fn set_selection(&mut self, selection: Option<(Selection, Point)>) {
         self.events.push_back(InternalEvent::SetSelection(selection));
     }
 
@@ -1325,7 +1201,7 @@ impl Terminal {
     /// (This is a no-op for display-only terminals.)
     fn write_to_pty(&self, input: impl Into<Cow<'static, [u8]>>) {
         let input = input.into();
-        if let TerminalType::Pty { resources: PtyResources::Active(pty_tx), .. } = &self.kind {
+        if let TerminalType::Pty { resources: PtyResources::Active(notifier), .. } = &self.kind {
             if log::log_enabled!(log::Level::Debug) {
                 if let Ok(str) = str::from_utf8(&input) {
                     log::debug!("Writing to PTY: {str:?}");
@@ -1333,7 +1209,7 @@ impl Terminal {
                     log::debug!("Writing to PTY: {input:?}");
                 }
             }
-            pty_tx.notify(input);
+            notifier.notify(input);
         }
     }
 
@@ -1375,7 +1251,7 @@ impl Terminal {
 
     ///Paste text into the terminal.
     pub fn paste(&mut self, text: &str) {
-        let paste_text = if self.last_content.mode.contains(Modes::BRACKETED_PASTE) {
+        let paste_text = if self.last_content.mode.contains(TermMode::BRACKETED_PASTE) {
             format!("{}{}{}", "\x1b[200~", text.replace('\x1b', ""), "\x1b[201~")
         } else {
             text.replace("\r\n", "\r").replace('\n', "\r")
@@ -1406,26 +1282,26 @@ impl Terminal {
 
     pub fn focus_in(&mut self) {
         self.set_cursor_focused(true);
-        if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
+        if self.last_content.mode.contains(TermMode::FOCUS_IN_OUT) {
             self.write_to_pty(b"\x1b[I");
         }
     }
 
     pub fn focus_out(&mut self) {
         self.set_cursor_focused(false);
-        if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
+        if self.last_content.mode.contains(TermMode::FOCUS_IN_OUT) {
             self.write_to_pty(b"\x1b[O");
         }
     }
 
-    fn mouse_changed(&mut self, point: Point, side: SelectionSide) -> bool {
+    fn mouse_changed(&mut self, point: Point, side: Side) -> bool {
         let changed = self.last_mouse != Some((point, side));
         self.last_mouse = Some((point, side));
         changed
     }
 
     pub const fn mouse_mode(&self, shift: bool) -> bool {
-        self.last_content.mode.intersects(Modes::MOUSE_MODE) && !shift
+        self.last_content.mode.intersects(TermMode::MOUSE_MODE) && !shift
     }
 
     pub fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -1449,7 +1325,7 @@ impl Terminal {
             // releasing over a link will not open it.
             if e.pressed_button.is_some()
                 && !self.mouse_down_hyperlink.as_ref().is_some_and(|hyperlink| {
-                    hyperlink.range.contains(grid_point(
+                    hyperlink.range.contains(&grid_point(
                         position,
                         self.last_content.terminal_bounds,
                         self.last_content.display_offset,
@@ -1502,7 +1378,7 @@ impl Terminal {
             grid_point_and_side(position, self.last_content.terminal_bounds, self.last_content.display_offset);
         let has_text = has_text_at(&self.term.lock_unfair(), point);
         let selection = Selection::new(SelectionType::Semantic, point, side);
-        self.events.push_back(InternalEvent::SetSelection(Some(selection)));
+        self.events.push_back(InternalEvent::SetSelection(Some((selection, point))));
         has_text
     }
 
@@ -1512,7 +1388,7 @@ impl Terminal {
             if let Some(hyperlink) = &self.mouse_down_hyperlink {
                 let point = grid_point(position, self.last_content.terminal_bounds, self.last_content.display_offset);
 
-                if hyperlink.range.contains(point) {
+                if hyperlink.range.contains(&point) {
                     return;
                 }
                 self.mouse_down_hyperlink = None;
@@ -1533,7 +1409,7 @@ impl Terminal {
             self.events.push_back(InternalEvent::UpdateSelection(position));
 
             // Doesn't make sense to scroll the alt screen
-            if !self.last_content.mode.contains(Modes::ALT_SCREEN) {
+            if !self.last_content.mode.contains(TermMode::ALT_SCREEN) {
                 let Some(scroll_lines) = self.drag_line_delta(e, region) else {
                     return;
                 };
@@ -1600,16 +1476,13 @@ impl Terminal {
                 } else {
                     // Shift selects text while an app tracks the mouse, so anchor a
                     // selection here for the drag to extend.
-                    self.events.push_back(InternalEvent::SetSelection(Some(Selection::new(
-                        SelectionType::Simple,
-                        point,
-                        side,
-                    ))));
+                    let selection = Selection::new(SelectionType::Simple, point, side);
+                    self.events.push_back(InternalEvent::SetSelection(Some((selection, point))));
                 }
                 return;
             }
 
-            let selection = selection_type.map(|selection_type| Selection::new(selection_type, point, side));
+            let selection = selection_type.map(|selection_type| (Selection::new(selection_type, point, side), point));
 
             if let Some(selection) = selection {
                 self.events.push_back(InternalEvent::SetSelection(Some(selection)));
@@ -1689,7 +1562,7 @@ impl Terminal {
                         self.write_to_pty(scroll);
                     }
                 }
-            } else if self.last_content.mode.contains(Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL) && !e.shift {
+            } else if self.last_content.mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !e.shift {
                 self.write_to_pty(alt_scroll(scroll_lines));
             } else {
                 self.events.push_back(InternalEvent::Scroll(Scroll::Delta(scroll_lines)));
@@ -1728,11 +1601,13 @@ impl Terminal {
         }
     }
 
-    pub fn find_matches(&self, searcher: Search, cx: &Context<Self>) -> Task<Vec<Range>> {
+    pub fn find_matches(&self, mut searcher: RegexSearch, cx: &Context<Self>) -> Task<Vec<Match>> {
         let term = Arc::clone(&self.term);
         cx.background_spawn(async move {
             let term = term.lock();
-            search_matches(&term, searcher)
+            let start = Point::new(term.topmost_line(), Column(0));
+            let end = Point::new(term.bottommost_line(), term.last_column());
+            RegexIter::new(start, end, Direction::Right, &*term, &mut searcher).collect()
         })
     }
 
@@ -1832,7 +1707,7 @@ impl Terminal {
         let TerminalType::Pty { resources, info } = &mut self.kind else {
             return;
         };
-        let PtyResources::Active(pty_tx) = mem::replace(resources, PtyResources::Released) else {
+        let PtyResources::Active(notifier) = mem::replace(resources, PtyResources::Released) else {
             return;
         };
         let info = Arc::clone(info);
@@ -1841,7 +1716,9 @@ impl Terminal {
         // reservation; `write_output` builds a new one if it is called again.
         self.output_processor = None;
 
-        pty_tx.shutdown();
+        if let Err(error) = notifier.0.send(Msg::Shutdown) {
+            log::debug!("failed to shut down pty loop: {error:#}");
+        }
         info.terminate_child_process();
 
         let timer = self.background_executor.timer(Duration::from_millis(100));
@@ -1954,7 +1831,7 @@ fn spawn_task_subprocess(
     args: &[String],
     env: &FxHashMap<String, String>,
     working_directory: Option<&Path>,
-    term: Arc<AlacrittyTermLock>,
+    term: Arc<FairMutex<Term<ZedListener>>>,
     events_tx: UnboundedSender<PtyEvent>,
     executor: &BackgroundExecutor,
 ) -> Result<SubprocessHandle, Exception> {
@@ -2002,7 +1879,7 @@ fn spawn_task_subprocess(
                                     let mut term = term.lock();
                                     processor.advance(&mut *term, &converted);
                                 }
-                                events_tx.unbounded_send(PtyEvent::Event(TerminalBackendEvent::Wakeup, 0)).ok();
+                                events_tx.unbounded_send(PtyEvent::Event(TermEvent::Wakeup, 0)).ok();
                             }
                         }
                     }
@@ -2032,8 +1909,8 @@ fn spawn_task_subprocess(
             };
             child.lock().take();
             let event = match status {
-                Some(status) => TerminalBackendEvent::ChildExit(status),
-                None => TerminalBackendEvent::Exit,
+                Some(status) => TermEvent::ChildExit(status),
+                None => TermEvent::Exit,
             };
             events_tx.unbounded_send(PtyEvent::Event(event, 0)).ok();
         }
@@ -2136,10 +2013,100 @@ pub fn rgba_color(r: u8, g: u8, b: u8) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use alacritty_terminal::index::Line;
+    use vte::ansi::Handler as _;
 
-    use super::ShellParams;
-    use super::spawn_failure;
+    use super::*;
+
+    fn test_term() -> Term<ZedListener> {
+        let (sender, _) = unbounded();
+        Term::new(Config::default(), &TerminalBounds::default(), ZedListener { sender, generation: 0 })
+    }
+
+    fn write_line(term: &mut Term<ZedListener>, text: &str) {
+        for c in text.chars() {
+            term.input(c);
+        }
+    }
+
+    #[test]
+    fn has_text_at_skips_blank_cells() {
+        let mut term = test_term();
+        write_line(&mut term, " x");
+        assert!(has_text_at(&term, Point::new(Line(0), Column(1))));
+        assert!(!has_text_at(&term, Point::new(Line(0), Column(0))));
+        assert!(!has_text_at(&term, Point::new(Line(0), Column(2))));
+    }
+
+    #[test]
+    fn simple_selection_covers_the_range_with_its_head_at_the_end() {
+        let mut term = test_term();
+        write_line(&mut term, "one two");
+        let range = Point::new(Line(0), Column(0))..=Point::new(Line(0), Column(2));
+        let (selection, head) = simple_selection(&range);
+        assert_eq!(head, *range.end());
+        term.selection = Some(selection);
+        assert_eq!(term.selection_to_string().as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn make_content_leaves_selection_text_to_the_reader() {
+        let mut term = test_term();
+        write_line(&mut term, "one two");
+        let range = Point::new(Line(0), Column(0))..=Point::new(Line(0), Column(2));
+        term.selection = Some(simple_selection(&range).0);
+        let content = make_content(&term, &Content::default());
+        assert_eq!(content.selection.map(|selection| selection.start..=selection.end), Some(range));
+        assert!(content.selection_text.get().is_none());
+        assert_eq!(content.cells.len(), 600);
+        assert_eq!(content.cells[4].c, 't');
+        assert!(content.scrolled_to_bottom && !content.bottom_row_occupied);
+    }
+
+    #[test]
+    fn make_content_keeps_the_hovered_word_until_the_grid_changes() {
+        let mut term = test_term();
+        let mut last_content = make_content(&term, &Content::default());
+        let word_match = Point::new(Line(0), Column(0))..=Point::new(Line(0), Column(2));
+        let hovered_word = HoveredWord { word: "one".to_owned(), word_match, id: 1 };
+        last_content.last_hovered_word = Some(hovered_word.clone());
+
+        let content = make_content(&term, &last_content);
+        assert_eq!(content.last_hovered_word, Some(hovered_word));
+        assert_eq!(content.grid_lines_change, GridLinesChange::Unchanged);
+
+        let mut smaller = TerminalBounds::default();
+        smaller.bounds.size.height = px(10.);
+        term.resize(&smaller);
+        let content = make_content(&term, &last_content);
+        assert_eq!(content.last_hovered_word, None);
+        assert_eq!(content.grid_lines_change, GridLinesChange::Changed);
+    }
+
+    #[test]
+    fn default_cursor_is_a_bar_when_focused_and_hollow_otherwise() {
+        let config = term_config(100);
+        assert_eq!(config.scrolling_history, 100);
+        assert_eq!(config.default_cursor_style, CursorStyle { shape: CursorShape::Beam, blinking: false });
+        assert_eq!(default_cursor_style(false).shape, CursorShape::HollowBlock);
+        assert!(config.semantic_escape_chars.ends_with('─'));
+    }
+
+    #[test]
+    fn terminal_bounds_report_the_grid_size() {
+        let bounds = TerminalBounds::default();
+        let window_size = bounds.window_size();
+        assert_eq!((window_size.num_lines, window_size.num_cols), (6, 100));
+        assert_eq!((window_size.cell_width, window_size.cell_height), (5, 5));
+        assert_eq!((bounds.screen_lines(), bounds.columns(), bounds.total_lines()), (6, 100, 6));
+    }
+
+    #[test]
+    fn listener_tags_events_with_its_generation() {
+        let (sender, mut receiver) = unbounded();
+        ZedListener { sender, generation: 7 }.send_event(TermEvent::Bell);
+        assert!(matches!(receiver.try_recv(), Ok(PtyEvent::Event(TermEvent::Bell, 7))));
+    }
 
     #[test]
     fn spawn_failure_describes_directory_and_shell() {

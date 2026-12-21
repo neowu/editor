@@ -1,9 +1,8 @@
 use std::borrow::Cow;
 
+use alacritty_terminal::term::TermMode;
 /// The mappings defined in this file where created from reading the alacritty source.
 use gpui::Keystroke;
-
-use crate::Modes;
 
 #[derive(Debug, PartialEq, Eq)]
 enum TerminalModifiers {
@@ -33,7 +32,7 @@ impl TerminalModifiers {
 }
 
 #[expect(clippy::match_same_arms, reason = "key to escape sequence lookup table")]
-pub(crate) fn to_esc_str(keystroke: &Keystroke, mode: Modes) -> Option<Cow<'static, str>> {
+pub(crate) fn to_esc_str(keystroke: &Keystroke, mode: TermMode) -> Option<Cow<'static, str>> {
     let modifiers = TerminalModifiers::new(keystroke);
 
     // Manual Bindings including modifiers
@@ -51,18 +50,18 @@ pub(crate) fn to_esc_str(keystroke: &Keystroke, mode: Modes) -> Option<Cow<'stat
         ("backspace", TerminalModifiers::Alt) => Some("\x1b\x7f"),
         ("backspace", TerminalModifiers::Shift) => Some("\x7f"),
         ("space", TerminalModifiers::Ctrl) => Some("\x00"),
-        ("home", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOH"),
-        ("home", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[H"),
-        ("end", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOF"),
-        ("end", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[F"),
-        ("up", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOA"),
-        ("up", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[A"),
-        ("down", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOB"),
-        ("down", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[B"),
-        ("right", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOC"),
-        ("right", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[C"),
-        ("left", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOD"),
-        ("left", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[D"),
+        ("home", TerminalModifiers::None) if mode.contains(TermMode::APP_CURSOR) => Some("\x1bOH"),
+        ("home", TerminalModifiers::None) if !mode.contains(TermMode::APP_CURSOR) => Some("\x1b[H"),
+        ("end", TerminalModifiers::None) if mode.contains(TermMode::APP_CURSOR) => Some("\x1bOF"),
+        ("end", TerminalModifiers::None) if !mode.contains(TermMode::APP_CURSOR) => Some("\x1b[F"),
+        ("up", TerminalModifiers::None) if mode.contains(TermMode::APP_CURSOR) => Some("\x1bOA"),
+        ("up", TerminalModifiers::None) if !mode.contains(TermMode::APP_CURSOR) => Some("\x1b[A"),
+        ("down", TerminalModifiers::None) if mode.contains(TermMode::APP_CURSOR) => Some("\x1bOB"),
+        ("down", TerminalModifiers::None) if !mode.contains(TermMode::APP_CURSOR) => Some("\x1b[B"),
+        ("right", TerminalModifiers::None) if mode.contains(TermMode::APP_CURSOR) => Some("\x1bOC"),
+        ("right", TerminalModifiers::None) if !mode.contains(TermMode::APP_CURSOR) => Some("\x1b[C"),
+        ("left", TerminalModifiers::None) if mode.contains(TermMode::APP_CURSOR) => Some("\x1bOD"),
+        ("left", TerminalModifiers::None) if !mode.contains(TermMode::APP_CURSOR) => Some("\x1b[D"),
         ("back", TerminalModifiers::None) => Some("\x7f"),
         ("insert", TerminalModifiers::None) => Some("\x1b[2~"),
         ("delete", TerminalModifiers::None) => Some("\x1b[3~"),
@@ -232,7 +231,7 @@ mod tests {
     use super::*;
 
     fn esc(keystroke: &str) -> Option<Cow<'static, str>> {
-        to_esc_str(&Keystroke::parse(keystroke).unwrap(), Modes::empty())
+        to_esc_str(&Keystroke::parse(keystroke).unwrap(), TermMode::empty())
     }
 
     #[test]

@@ -35,7 +35,7 @@ pub struct SelectionRange {
     /// End point, bottom right of the selection.
     pub end: Point,
     /// Whether this selection is a block selection.
-    pub is_block: bool,
+    is_block: bool,
 }
 
 impl SelectionRange {}

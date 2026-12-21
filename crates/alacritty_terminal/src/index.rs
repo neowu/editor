@@ -32,7 +32,7 @@ impl Direction {}
 
 /// Terminal grid boundaries.
 #[derive(Clone, Copy)]
-pub enum Boundary {
+pub(crate) enum Boundary {
     /// Cursor's range of motion in the grid.
     Cursor,
 
@@ -60,7 +60,7 @@ impl Point {
     /// Subtract a number of columns from a point.
     #[inline]
     #[must_use = "this returns the result of the operation, without modifying the original"]
-    pub fn sub<D>(mut self, dimensions: &D, boundary: Boundary, rhs: usize) -> Self
+    pub(crate) fn sub<D>(mut self, dimensions: &D, boundary: Boundary, rhs: usize) -> Self
     where
         D: Dimensions,
     {
@@ -74,7 +74,7 @@ impl Point {
     /// Add a number of columns to a point.
     #[inline]
     #[must_use = "this returns the result of the operation, without modifying the original"]
-    pub fn add<D>(mut self, dimensions: &D, boundary: Boundary, rhs: usize) -> Self
+    pub(crate) fn add<D>(mut self, dimensions: &D, boundary: Boundary, rhs: usize) -> Self
     where
         D: Dimensions,
     {
@@ -87,7 +87,7 @@ impl Point {
     /// Clamp a point to a grid boundary.
     #[inline]
     #[must_use = "this returns the result of the operation, without modifying the original"]
-    pub fn grid_clamp<D>(mut self, dimensions: &D, boundary: Boundary) -> Self
+    pub(crate) fn grid_clamp<D>(mut self, dimensions: &D, boundary: Boundary) -> Self
     where
         D: Dimensions,
     {

@@ -422,7 +422,7 @@ impl<T> Term<T> {
     }
 
     /// Find the beginning of the current line across linewraps.
-    pub fn line_search_left(&self, mut point: Point) -> Point {
+    pub(crate) fn line_search_left(&self, mut point: Point) -> Point {
         while point.line > self.topmost_line()
             && self.grid[point.line - 1_i32][self.last_column()].flags.contains(Flags::WRAPLINE)
         {
@@ -435,7 +435,7 @@ impl<T> Term<T> {
     }
 
     /// Find the end of the current line across linewraps.
-    pub fn line_search_right(&self, mut point: Point) -> Point {
+    pub(crate) fn line_search_right(&self, mut point: Point) -> Point {
         while point.line + 1 < self.screen_lines()
             && self.grid[point.line][self.last_column()].flags.contains(Flags::WRAPLINE)
         {
@@ -990,7 +990,7 @@ mod tests {
     #[test]
     fn no_spacer_fullwidth_linewrap() {
         let mut term = mock_term("abY\nxab");
-        term.grid_mut()[Line(0)][Column(2)].c = '🦇';
+        term.grid[Line(0)][Column(2)].c = '🦇';
 
         let mut regex = RegexSearch::new("🦇x").unwrap();
         let start = Point::new(Line(0), Column(0));

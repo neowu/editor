@@ -1,49 +1,46 @@
+//! Finds the URL or file path under a grid point: OSC 8 links first, then URLs, then paths.
+
+use std::fmt::Write as _;
 use std::ops::Index as _;
-use std::ops::Range as StdRange;
+use std::ops::Range;
 use std::time::Duration;
 use std::time::Instant;
 
-use alacritty_terminal::Term;
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::cell::Flags;
-use alacritty_terminal::index::Boundary;
-use alacritty_terminal::index::Column;
-use alacritty_terminal::index::Dimensions as _;
-use alacritty_terminal::index::Direction as AlacDirection;
-use alacritty_terminal::index::Point as AlacPoint;
-use alacritty_terminal::term::search::Match;
-use alacritty_terminal::term::search::RegexIter;
-use alacritty_terminal::term::search::RegexSearch;
 use log::warn;
 use regex::Regex;
 use url::Url;
 
-use crate::Range;
+use crate::event::EventListener;
+use crate::grid::cell::Flags;
+use crate::index::Boundary;
+use crate::index::Column;
+use crate::index::Dimensions as _;
+use crate::index::Direction;
+use crate::index::Point;
+use crate::term::Term;
+use crate::term::search::Match;
+use crate::term::search::RegexIter;
+use crate::term::search::RegexSearch;
 
 const URL_REGEX: &str = r#"(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|https://|http://|news:|file://|git://|ssh:|ftp://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>"\s{-}\^⟨⟩`']+"#;
 const WIDE_CHAR_SPACERS: Flags =
     Flags::from_bits(Flags::LEADING_WIDE_CHAR_SPACER.bits() | Flags::WIDE_CHAR_SPACER.bits()).unwrap();
 
-pub(crate) struct RegexSearches {
+pub struct RegexSearches {
     url_regex: Option<RegexSearch>,
     path_hyperlink_regexes: Vec<Regex>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct HyperlinkMatch {
-    pub(crate) text: String,
-    pub(crate) is_url: bool,
-    pub(crate) range: Range,
+pub struct HyperlinkMatch {
+    /// The URL, or the path with any `:line:column` suffix.
+    pub text: String,
+    pub is_url: bool,
+    pub range: Match,
 }
 
-impl From<(String, bool, Match)> for HyperlinkMatch {
-    fn from((text, is_url, range): (String, bool, Match)) -> Self {
-        Self { text, is_url, range: Range::from_alacritty(range) }
-    }
-}
-
-impl RegexSearches {
-    pub(crate) fn new() -> Self {
+impl Default for RegexSearches {
+    fn default() -> Self {
         Self { url_regex: RegexSearch::new(URL_REGEX).ok(), path_hyperlink_regexes: path_hyperlink_regexes() }
     }
 }
@@ -77,11 +74,13 @@ fn path_hyperlink_regexes() -> Vec<Regex> {
     patterns.iter().map(|pattern| Regex::new(pattern).expect("built-in path regex compiles")).collect()
 }
 
-pub(crate) fn find_from_grid_point<T: EventListener>(
+/// The link at `point`, which is clamped to the grid.
+pub fn hyperlink_at<T: EventListener>(
     term: &Term<T>,
-    point: AlacPoint,
+    point: Point,
     regex_searches: &mut RegexSearches,
 ) -> Option<HyperlinkMatch> {
+    let point = point.grid_clamp(term, Boundary::Grid);
     let grid = term.grid();
     let link = grid.index(point).hyperlink();
     let found_word = if let Some(ref url) = link {
@@ -110,12 +109,12 @@ pub(crate) fn find_from_grid_point<T: EventListener>(
     } else {
         let (line_start, line_end) = (term.line_search_left(point), term.line_search_right(point));
         let url_match = regex_searches.url_regex.as_mut().and_then(|url_regex| {
-            RegexIter::new(line_start, line_end, AlacDirection::Right, term, url_regex)
-                .find(|rm| rm.contains(&point))
-                .map(|url_match| {
+            RegexIter::new(line_start, line_end, Direction::Right, term, url_regex).find(|rm| rm.contains(&point)).map(
+                |url_match| {
                     let url = term.bounds_to_string(*url_match.start(), *url_match.end());
                     sanitize_url_punctuation(url, url_match, term)
-                })
+                },
+            )
         });
 
         if let Some((url, url_match)) = url_match {
@@ -126,15 +125,10 @@ pub(crate) fn find_from_grid_point<T: EventListener>(
         }
     };
 
-    found_word.map(normalize_found_word)
+    found_word.map(|(maybe_url_or_path, is_url, range)| normalize_hyperlink_match(maybe_url_or_path, is_url, range))
 }
 
-fn normalize_found_word(found_word: (String, bool, Match)) -> HyperlinkMatch {
-    let (maybe_url_or_path, is_url, word_match) = found_word;
-    normalize_hyperlink_match(maybe_url_or_path, is_url, Range::from_alacritty(word_match))
-}
-
-fn normalize_hyperlink_match(maybe_url_or_path: String, is_url: bool, range: Range) -> HyperlinkMatch {
+fn normalize_hyperlink_match(maybe_url_or_path: String, is_url: bool, range: Match) -> HyperlinkMatch {
     if is_url {
         // Treat "file://" IRIs like paths so trailing line numbers are handled.
         if maybe_url_or_path.starts_with("file://") {
@@ -239,9 +233,9 @@ fn first_unbalanced_open_paren(s: &str) -> Option<usize> {
 
 fn path_match<T>(
     term: &Term<T>,
-    line_start: AlacPoint,
-    line_end: AlacPoint,
-    hovered: AlacPoint,
+    line_start: Point,
+    line_end: Point,
+    hovered: Point,
     path_hyperlink_regexes: &mut Vec<Regex>,
 ) -> Option<(String, Match)> {
     let search_start_time = Instant::now();
@@ -282,19 +276,19 @@ fn path_match<T>(
         return None;
     }
     let found_from_range =
-        |path_range: StdRange<usize>, link_range: StdRange<usize>, position: Option<(u32, Option<u32>)>| {
-            let advance_point_by_str = |mut point: AlacPoint, s: &str| {
+        |path_range: Range<usize>, link_range: Range<usize>, position: Option<(u32, Option<u32>)>| {
+            let advance_point_by_str = |mut point: Point, s: &str| {
                 for _ in s.chars() {
-                    point = term.expand_wide(point, AlacDirection::Right).add(term, Boundary::Grid, 1);
+                    point = term.expand_wide(point, Direction::Right).add(term, Boundary::Grid, 1);
                 }
 
                 // There does not appear to be an alacritty api that is
                 // "move to start of current wide char", so we have to do it ourselves.
                 let flags = term.grid().index(point).flags;
                 if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-                    AlacPoint::new(point.line + 1, Column(0))
+                    Point::new(point.line + 1, Column(0))
                 } else if flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    AlacPoint::new(point.line, point.column - 1)
+                    Point::new(point.line, point.column - 1)
                 } else {
                     point
                 }
@@ -302,14 +296,16 @@ fn path_match<T>(
 
             let link_start = advance_point_by_str(line_start, &line[..link_range.start]);
             let link_end = advance_point_by_str(link_start, &line[link_range]);
-            let link_match = link_start..=term.expand_wide(link_end, AlacDirection::Left).sub(term, Boundary::Grid, 1);
+            let link_match = link_start..=term.expand_wide(link_end, Direction::Left).sub(term, Boundary::Grid, 1);
 
             (
                 {
                     let mut path = line[path_range].to_string();
                     position.inspect(|(line, column)| {
-                        util::write_str!(path, ":{line}");
-                        column.inspect(|column| util::write_str!(path, ":{column}"));
+                        write!(path, ":{line}").expect("writing to a String cannot fail");
+                        if let Some(column) = column {
+                            write!(path, ":{column}").expect("writing to a String cannot fail");
+                        }
                     });
                     path
                 },
@@ -373,7 +369,64 @@ fn path_match<T>(
 
 #[cfg(test)]
 mod tests {
+    use vte::ansi::Hyperlink as VteHyperlink;
+
     use super::*;
+    use crate::grid::cell::Hyperlink;
+    use crate::index::Line;
+    use crate::term::tests::mock_term;
+
+    #[test]
+    fn hyperlink_at_finds_urls_then_paths() {
+        let term =
+            mock_term("see https://example.com/a(b). ok\r\nerror at src/main.rs:10:5.\r\nopen file:///tmp/a.txt");
+        let mut searches = RegexSearches::default();
+        let point = |line: i32, column: usize| Point::new(Line(line), Column(column));
+
+        let url = hyperlink_at(&term, point(0, 8), &mut searches).unwrap();
+        assert_eq!(
+            url,
+            HyperlinkMatch {
+                text: "https://example.com/a(b)".to_owned(),
+                is_url: true,
+                range: point(0, 4)..=point(0, 27)
+            }
+        );
+
+        let path = hyperlink_at(&term, point(1, 12), &mut searches).unwrap();
+        assert_eq!(
+            path,
+            HyperlinkMatch { text: "src/main.rs:10:5".to_owned(), is_url: false, range: point(1, 9)..=point(1, 24) }
+        );
+
+        let file_url = hyperlink_at(&term, point(2, 8), &mut searches).unwrap();
+        assert_eq!((file_url.text.as_str(), file_url.is_url), ("/tmp/a.txt", false));
+
+        assert_eq!(hyperlink_at(&term, point(0, 3), &mut searches), None);
+    }
+
+    #[test]
+    fn hyperlink_at_prefers_osc8_links_and_clamps_the_point() {
+        let mut term = mock_term("docs here\r\nsrc/lib.rs");
+        let link: Hyperlink = VteHyperlink { id: None, uri: "https://osc8.example".to_owned() }.into();
+        for column in 0..4 {
+            term.grid[Line(0)][Column(column)].set_hyperlink(Some(link.clone()));
+        }
+        let mut searches = RegexSearches::default();
+
+        let osc8 = hyperlink_at(&term, Point::new(Line(0), Column(2)), &mut searches).unwrap();
+        assert_eq!(
+            osc8,
+            HyperlinkMatch {
+                text: "https://osc8.example".to_owned(),
+                is_url: true,
+                range: Point::new(Line(0), Column(0))..=Point::new(Line(0), Column(3))
+            }
+        );
+
+        let above_the_grid = hyperlink_at(&term, Point::new(Line(-50), Column(500)), &mut searches);
+        assert_eq!(above_the_grid, Some(osc8));
+    }
 
     #[test]
     fn path_hyperlink_regexes_match_python_and_plain_paths() {
@@ -383,6 +436,6 @@ mod tests {
         assert_eq!(&captures["path"], "a/b.py");
         assert_eq!(&captures["line"], "12");
         assert_eq!(&regexes[1].captures("src/main.rs:10:5.").unwrap()["path"], "src/main.rs:10:5");
-        assert_eq!(RegexSearches::new().path_hyperlink_regexes.len(), 2);
+        assert_eq!(RegexSearches::default().path_hyperlink_regexes.len(), 2);
     }
 }

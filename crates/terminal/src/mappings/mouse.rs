@@ -2,6 +2,11 @@ use std::cmp;
 use std::cmp::min;
 use std::iter::repeat_n;
 
+use alacritty_terminal::index::Column;
+use alacritty_terminal::index::Line;
+use alacritty_terminal::index::Point;
+use alacritty_terminal::index::Side;
+use alacritty_terminal::term::TermMode;
 /// Most of the code, and specifically the constants, in this are copied from Alacritty,
 /// with modifications for our circumstances.
 use gpui::Modifiers;
@@ -21,9 +26,6 @@ use gpui::ScrollWheelEvent;
 /// with modifications for our circumstances.
 use gpui::px;
 
-use crate::Modes;
-use crate::Point;
-use crate::SelectionSide;
 use crate::TerminalBounds;
 
 #[derive(Clone, Copy)]
@@ -33,10 +35,10 @@ enum MouseFormat {
 }
 
 impl MouseFormat {
-    const fn from_mode(mode: Modes) -> Self {
-        if mode.contains(Modes::SGR_MOUSE) {
+    const fn from_mode(mode: TermMode) -> Self {
+        if mode.contains(TermMode::SGR_MOUSE) {
             MouseFormat::Sgr
-        } else if mode.contains(Modes::UTF8_MOUSE) {
+        } else if mode.contains(TermMode::UTF8_MOUSE) {
             MouseFormat::Normal(true)
         } else {
             MouseFormat::Normal(false)
@@ -96,9 +98,9 @@ pub(crate) fn scroll_report(
     point: Point,
     scroll_lines: i32,
     e: &ScrollWheelEvent,
-    mode: Modes,
+    mode: TermMode,
 ) -> Option<impl Iterator<Item = Vec<u8>>> {
-    if mode.intersects(Modes::MOUSE_MODE) {
+    if mode.intersects(TermMode::MOUSE_MODE) {
         mouse_report(point, MouseButtonCode::from_scroll(e), true, e.modifiers, MouseFormat::from_mode(mode))
             .map(|report| repeat_n(report, scroll_lines.unsigned_abs() as usize))
     } else {
@@ -123,10 +125,10 @@ pub(crate) fn mouse_button_report(
     button: MouseButton,
     modifiers: Modifiers,
     pressed: bool,
-    mode: Modes,
+    mode: TermMode,
 ) -> Option<Vec<u8>> {
     let button = MouseButtonCode::from_button(button);
-    if !button.is_other() && mode.intersects(Modes::MOUSE_MODE) {
+    if !button.is_other() && mode.intersects(TermMode::MOUSE_MODE) {
         mouse_report(point, button, pressed, modifiers, MouseFormat::from_mode(mode))
     } else {
         None
@@ -137,13 +139,13 @@ pub(crate) fn mouse_moved_report(
     point: Point,
     button: Option<MouseButton>,
     modifiers: Modifiers,
-    mode: Modes,
+    mode: TermMode,
 ) -> Option<Vec<u8>> {
     let button = MouseButtonCode::from_move_button(button);
 
-    if !button.is_other() && mode.intersects(Modes::MOUSE_MOTION | Modes::MOUSE_DRAG) {
+    if !button.is_other() && mode.intersects(TermMode::MOUSE_MOTION | TermMode::MOUSE_DRAG) {
         //Only drags are reported in drag mode, so block NoneMove.
-        if mode.contains(Modes::MOUSE_DRAG) && matches!(button, MouseButtonCode::NoneMove) {
+        if mode.contains(TermMode::MOUSE_DRAG) && matches!(button, MouseButtonCode::NoneMove) {
             None
         } else {
             mouse_report(point, button, true, modifiers, MouseFormat::from_mode(mode))
@@ -161,29 +163,29 @@ pub(crate) fn grid_point_and_side(
     pos: GpuiPoint<Pixels>,
     cur_size: TerminalBounds,
     display_offset: usize,
-) -> (Point, SelectionSide) {
+) -> (Point, Side) {
     let mut column = (pos.x / cur_size.cell_width) as usize;
     let cell_x = cmp::max(px(0.), pos.x) % cur_size.cell_width;
     let half_cell_width = cur_size.cell_width / 2.0;
-    let mut side = if cell_x > half_cell_width { SelectionSide::Right } else { SelectionSide::Left };
+    let mut side = if cell_x > half_cell_width { Side::Right } else { Side::Left };
 
     let last_column = cur_size.num_columns().saturating_sub(1);
     if column > last_column {
         column = last_column;
-        side = SelectionSide::Right;
+        side = Side::Right;
     }
     let column = min(column, last_column);
     let mut line = (pos.y / cur_size.line_height) as i32;
     let bottommost_line = i32::try_from(cur_size.num_lines().saturating_sub(1)).unwrap_or(i32::MAX);
     if line > bottommost_line {
         line = bottommost_line;
-        side = SelectionSide::Right;
+        side = Side::Right;
     } else if line < 0 {
-        side = SelectionSide::Left;
+        side = Side::Left;
     }
 
     let display_offset = i32::try_from(display_offset).unwrap_or(i32::MAX);
-    (Point::new(line.saturating_sub(display_offset), column), side)
+    (Point::new(Line(line.saturating_sub(display_offset)), Column(column)), side)
 }
 
 ///Generate the bytes to send to the terminal, from the cell location, a mouse event, and the terminal mode.
@@ -224,7 +226,8 @@ fn mouse_report(
 fn normal_mouse_report(point: Point, button: u8, utf8: bool) -> Option<Vec<u8>> {
     let max_point = if utf8 { 2015 } else { 223 };
 
-    if point.line >= max_point || point.column >= max_point as usize {
+    let (line, column) = (point.line.0, point.column.0);
+    if line >= max_point || column >= max_point as usize {
         return None;
     }
 
@@ -237,16 +240,16 @@ fn normal_mouse_report(point: Point, button: u8, utf8: bool) -> Option<Vec<u8>> 
         vec![first as u8, second as u8]
     };
 
-    if utf8 && point.column >= 95 {
-        msg.append(&mut mouse_pos_encode(point.column));
+    if utf8 && column >= 95 {
+        msg.append(&mut mouse_pos_encode(column));
     } else {
-        msg.push(32 + 1 + point.column as u8);
+        msg.push(32 + 1 + column as u8);
     }
 
-    if utf8 && point.line >= 95 {
-        msg.append(&mut mouse_pos_encode(point.line as usize));
+    if utf8 && line >= 95 {
+        msg.append(&mut mouse_pos_encode(line as usize));
     } else {
-        msg.push(32 + 1 + point.line as u8);
+        msg.push(32 + 1 + line as u8);
     }
 
     Some(msg)
@@ -255,7 +258,55 @@ fn normal_mouse_report(point: Point, button: u8, utf8: bool) -> Option<Vec<u8>> 
 fn sgr_mouse_report(point: Point, button: u8, pressed: bool) -> String {
     let c = if pressed { 'M' } else { 'm' };
 
-    let msg = format!("\x1b[<{};{};{}{}", button, point.column + 1, point.line + 1, c);
+    let msg = format!("\x1b[<{};{};{}{}", button, point.column.0 + 1, point.line.0 + 1, c);
 
     msg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_point_and_side_clamps_to_the_grid() {
+        // 100 columns by 6 lines of 5px cells.
+        let bounds = TerminalBounds::default();
+        let at = |x: f32, y: f32, display_offset: usize| {
+            grid_point_and_side(GpuiPoint::new(px(x), px(y)), bounds, display_offset)
+        };
+        assert_eq!(at(12., 7., 0), (Point::new(Line(1), Column(2)), Side::Left));
+        assert_eq!(at(14., 7., 0), (Point::new(Line(1), Column(2)), Side::Right));
+        assert_eq!(at(1000., 1000., 0), (Point::new(Line(5), Column(99)), Side::Right));
+        assert_eq!(at(0., 0., 3), (Point::new(Line(-3), Column(0)), Side::Left));
+        assert_eq!(grid_point(GpuiPoint::new(px(14.), px(7.)), bounds, 1), Point::new(Line(0), Column(2)));
+    }
+
+    #[test]
+    fn mouse_reports_encode_the_grid_point() {
+        let point = Point::new(Line(2), Column(4));
+        assert_eq!(sgr_mouse_report(point, 0, true), "\x1b[<0;5;3M");
+        assert_eq!(sgr_mouse_report(point, 0, false), "\x1b[<0;5;3m");
+        assert_eq!(normal_mouse_report(point, 0, false), Some(vec![0x1b, b'[', b'M', 32, 37, 35]));
+        assert_eq!(normal_mouse_report(Point::new(Line(300), Column(0)), 0, false), None);
+
+        let in_scrollback = Point::new(Line(-1), Column(0));
+        let report =
+            mouse_report(in_scrollback, MouseButtonCode::LeftButton, true, Modifiers::default(), MouseFormat::Sgr);
+        assert_eq!(report, None);
+    }
+
+    #[test]
+    fn button_reports_need_a_mouse_mode() {
+        let point = Point::new(Line(0), Column(0));
+        let modifiers = Modifiers::default();
+        assert_eq!(mouse_button_report(point, MouseButton::Left, modifiers, true, TermMode::empty()), None);
+        let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
+        assert_eq!(
+            mouse_button_report(point, MouseButton::Left, modifiers, true, mode),
+            Some(b"\x1b[<0;1;1M".to_vec())
+        );
+        assert_eq!(mouse_moved_report(point, None, modifiers, mode), None);
+        let motion = TermMode::MOUSE_MOTION | TermMode::SGR_MOUSE;
+        assert_eq!(mouse_moved_report(point, None, modifiers, motion), Some(b"\x1b[<35;1;1M".to_vec()));
+    }
 }

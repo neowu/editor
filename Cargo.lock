@@ -59,12 +59,15 @@ dependencies = [
  "libc",
  "log",
  "parking_lot",
+ "percent-encoding",
  "polling",
+ "regex",
  "regex-automata",
  "rustix-openpty",
  "serde",
  "signal-hook",
  "unicode-width",
+ "url",
  "vte",
 ]
 
@@ -1137,9 +1140,9 @@ dependencies = [
  "project",
  "rope",
  "rustc-hash",
- "terminal",
  "theme",
  "ui",
+ "vte",
  "watch",
  "workspace",
 ]
@@ -2985,14 +2988,12 @@ dependencies = [
  "log",
  "parking_lot",
  "percent-encoding",
- "regex",
  "rustc-hash",
  "serde",
  "shell",
  "sysinfo",
  "task",
  "theme",
- "url",
  "util",
  "vte",
 ]
@@ -3012,6 +3013,7 @@ name = "terminal_view"
 version = "0.1.0"
 dependencies = [
  "actions",
+ "alacritty_terminal",
  "editor",
  "exception",
  "futures",

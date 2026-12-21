@@ -24,6 +24,9 @@ use actions::terminal::SendKeystroke;
 use actions::terminal::SendText;
 use actions::terminal::ShowCharacterPalette;
 use actions::workspace::NewTerminal;
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::search::Match;
+use alacritty_terminal::term::search::RegexSearch;
 use editor::Editor;
 use editor::blink_manager::BlinkManager;
 use exception::Exception;
@@ -67,9 +70,6 @@ use task::SpawnInTerminal;
 use terminal::Event;
 use terminal::HoveredWord;
 use terminal::MaybeNavigationTarget;
-use terminal::Modes;
-use terminal::Range;
-use terminal::Search;
 use terminal::TaskState;
 use terminal::TaskStatus;
 use terminal::Terminal;
@@ -374,7 +374,7 @@ impl TerminalView {
     }
 
     fn show_character_palette(&mut self, _: &ShowCharacterPalette, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal.read(cx).last_content.mode.contains(Modes::ALT_SCREEN) {
+        if self.terminal.read(cx).last_content.mode.contains(TermMode::ALT_SCREEN) {
             self.terminal.update(cx, |term, _| {
                 term.try_keystroke(&Keystroke::parse("ctrl-cmd-space").expect("static keystroke parses"))
             });
@@ -404,7 +404,7 @@ impl TerminalView {
     }
 
     fn is_alt_screen(&self, cx: &App) -> bool {
-        self.terminal.read(cx).last_content.mode.contains(Modes::ALT_SCREEN)
+        self.terminal.read(cx).last_content.mode.contains(TermMode::ALT_SCREEN)
     }
 
     fn scroll_line_up(&mut self, _: &ScrollLineUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -469,7 +469,7 @@ impl TerminalView {
 
     fn should_show_cursor(&self, focused: bool, cx: &Context<Self>) -> bool {
         // Always show cursor when not focused or in special modes
-        if !focused || self.terminal.read(cx).last_content.mode.contains(Modes::ALT_SCREEN) {
+        if !focused || self.terminal.read(cx).last_content.mode.contains(TermMode::ALT_SCREEN) {
             return true;
         }
 
@@ -576,50 +576,50 @@ impl TerminalView {
         dispatch_context.add("Terminal");
 
         let mode = self.terminal.read(cx).last_content.mode;
-        dispatch_context.set("screen", if mode.contains(Modes::ALT_SCREEN) { "alt" } else { "normal" });
+        dispatch_context.set("screen", if mode.contains(TermMode::ALT_SCREEN) { "alt" } else { "normal" });
 
-        if mode.contains(Modes::APP_CURSOR) {
+        if mode.contains(TermMode::APP_CURSOR) {
             dispatch_context.add("DECCKM");
         }
-        if mode.contains(Modes::APP_KEYPAD) {
+        if mode.contains(TermMode::APP_KEYPAD) {
             dispatch_context.add("DECPAM");
         } else {
             dispatch_context.add("DECPNM");
         }
-        if mode.contains(Modes::SHOW_CURSOR) {
+        if mode.contains(TermMode::SHOW_CURSOR) {
             dispatch_context.add("DECTCEM");
         }
-        if mode.contains(Modes::LINE_WRAP) {
+        if mode.contains(TermMode::LINE_WRAP) {
             dispatch_context.add("DECAWM");
         }
-        if mode.contains(Modes::ORIGIN) {
+        if mode.contains(TermMode::ORIGIN) {
             dispatch_context.add("DECOM");
         }
-        if mode.contains(Modes::INSERT) {
+        if mode.contains(TermMode::INSERT) {
             dispatch_context.add("IRM");
         }
         //LNM is apparently the name for this. https://vt100.net/docs/vt510-rm/LNM.html
-        if mode.contains(Modes::LINE_FEED_NEW_LINE) {
+        if mode.contains(TermMode::LINE_FEED_NEW_LINE) {
             dispatch_context.add("LNM");
         }
-        if mode.contains(Modes::FOCUS_IN_OUT) {
+        if mode.contains(TermMode::FOCUS_IN_OUT) {
             dispatch_context.add("report_focus");
         }
-        if mode.contains(Modes::ALTERNATE_SCROLL) {
+        if mode.contains(TermMode::ALTERNATE_SCROLL) {
             dispatch_context.add("alternate_scroll");
         }
-        if mode.contains(Modes::BRACKETED_PASTE) {
+        if mode.contains(TermMode::BRACKETED_PASTE) {
             dispatch_context.add("bracketed_paste");
         }
-        if mode.intersects(Modes::MOUSE_MODE) {
+        if mode.intersects(TermMode::MOUSE_MODE) {
             dispatch_context.add("any_mouse_reporting");
         }
         {
-            let mouse_reporting = if mode.contains(Modes::MOUSE_REPORT_CLICK) {
+            let mouse_reporting = if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
                 "click"
-            } else if mode.contains(Modes::MOUSE_DRAG) {
+            } else if mode.contains(TermMode::MOUSE_DRAG) {
                 "drag"
-            } else if mode.contains(Modes::MOUSE_MOTION) {
+            } else if mode.contains(TermMode::MOUSE_MOTION) {
                 "motion"
             } else {
                 "off"
@@ -627,9 +627,9 @@ impl TerminalView {
             dispatch_context.set("mouse_reporting", mouse_reporting);
         }
         {
-            let format = if mode.contains(Modes::SGR_MOUSE) {
+            let format = if mode.contains(TermMode::SGR_MOUSE) {
                 "sgr"
-            } else if mode.contains(Modes::UTF8_MOUSE) {
+            } else if mode.contains(TermMode::UTF8_MOUSE) {
                 "utf8"
             } else {
                 "normal"
@@ -1170,7 +1170,7 @@ impl Item for TerminalView {
 }
 
 impl SearchableItem for TerminalView {
-    type Match = Range;
+    type Match = Match;
 
     fn supported_options(&self) -> SearchOptions {
         SearchOptions { case: false, regex: false, replacement: false, select_all: false, find_in_results: false }
@@ -1230,7 +1230,7 @@ impl SearchableItem for TerminalView {
         cx: &mut Context<Self>,
     ) -> Task<Vec<Self::Match>> {
         // Terminal search is always literal.
-        if let Some(s) = Search::new(&regex::escape(query.as_str())) {
+        if let Ok(s) = RegexSearch::new(&regex::escape(query.as_str())) {
             self.terminal().update(cx, |term, cx| term.find_matches(s, cx))
         } else {
             Task::ready(vec![])
@@ -1261,7 +1261,7 @@ impl SearchableItem for TerminalView {
                             .enumerate()
                             .rev()
                             .find(|(_, search_match)| {
-                                search_match.contains(selection_head) || search_match.start() < selection_head
+                                search_match.contains(&selection_head) || *search_match.start() < selection_head
                             })
                             .map_or(0, |(ix, _)| ix),
                     )
@@ -1273,7 +1273,7 @@ impl SearchableItem for TerminalView {
                             .iter()
                             .enumerate()
                             .find(|(_, search_match)| {
-                                search_match.contains(selection_head) || search_match.start() > selection_head
+                                search_match.contains(&selection_head) || *search_match.start() > selection_head
                             })
                             .map_or_else(|| matches.len().saturating_sub(1), |(ix, _)| ix),
                     )

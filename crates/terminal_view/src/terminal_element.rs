@@ -5,6 +5,12 @@ use std::ops;
 use std::slice;
 use std::time::Instant;
 
+use alacritty_terminal::grid::Indexed;
+use alacritty_terminal::grid::cell::Cell;
+use alacritty_terminal::grid::cell::Flags;
+use alacritty_terminal::index::Point;
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::search::Match;
 use editor::CursorLayout;
 use editor::HighlightedRange;
 use editor::HighlightedRangeLine;
@@ -56,13 +62,7 @@ use gpui::relative;
 use gpui::size;
 use language::CursorShape as EditorCursorShape;
 use rustc_hash::FxHashMap;
-use terminal::Cell;
 use terminal::Content;
-use terminal::CursorShape;
-use terminal::IndexedCell;
-use terminal::Modes;
-use terminal::Point;
-use terminal::Range;
 use terminal::Terminal;
 use terminal::TerminalBounds;
 use terminal::is_app_chosen_exact_color as terminal_is_app_chosen_exact_color;
@@ -73,6 +73,7 @@ use ui::Tooltip;
 use ui::font;
 use ui::utils::SPOTLIGHT_DIM;
 use vte::ansi::Color;
+use vte::ansi::CursorShape;
 use vte::ansi::NamedColor;
 use workspace::Workspace;
 
@@ -84,7 +85,7 @@ pub(crate) struct LayoutState {
     batched_text_runs: Vec<BatchedTextRun>,
     block_element_rects: Vec<BlockElementLayoutRect>,
     rects: Vec<LayoutRect>,
-    relative_highlighted_ranges: Vec<(Range, Hsla, HighlightKind)>,
+    relative_highlighted_ranges: Vec<(Match, Hsla, HighlightKind)>,
     cursor: Option<CursorLayout>,
     ime_cursor_bounds: Option<Bounds<Pixels>>,
     background_color: Hsla,
@@ -103,7 +104,7 @@ struct DisplayCursor {
 
 impl DisplayCursor {
     const fn from(cursor_point: Point, display_offset: usize) -> Self {
-        Self { line: cursor_point.line + (display_offset as u32).cast_signed(), col: cursor_point.column }
+        Self { line: cursor_point.line.0 + (display_offset as u32).cast_signed(), col: cursor_point.column.0 }
     }
 
     const fn line(&self) -> i32 {
@@ -313,7 +314,7 @@ trait TerminalLayoutCell {
     fn cell(&self) -> &Cell;
 }
 
-impl TerminalLayoutCell for IndexedCell {
+impl TerminalLayoutCell for Indexed<Cell> {
     fn point(&self) -> Point {
         self.point
     }
@@ -323,7 +324,7 @@ impl TerminalLayoutCell for IndexedCell {
     }
 }
 
-impl TerminalLayoutCell for &IndexedCell {
+impl TerminalLayoutCell for &Indexed<Cell> {
     fn point(&self) -> Point {
         self.point
     }
@@ -408,7 +409,7 @@ impl TerminalElement {
         grid: impl Iterator<Item = T>,
         start_line_offset: i32,
         text_style: &TextStyle,
-        hyperlink: Option<(HighlightStyle, &Range)>,
+        hyperlink: Option<(HighlightStyle, &Match)>,
         minimum_contrast: f32,
         spotlight: Option<&SearchSpotlight>,
     ) -> (Vec<LayoutRect>, Vec<BatchedTextRun>, Vec<BlockElementLayoutRect>) {
@@ -453,16 +454,16 @@ impl TerminalElement {
             for cell in line {
                 let point = cell.point();
                 let cell = cell.cell();
-                let mut fg = cell.foreground();
-                let mut bg = cell.background();
-                if cell.is_inverse() {
+                let mut fg = cell.fg;
+                let mut bg = cell.bg;
+                if cell.flags.contains(Flags::INVERSE) {
                     mem::swap(&mut fg, &mut bg);
                 }
 
                 // Collect background regions (skip default background)
                 if !is_default_background_color(bg) {
                     let color = convert_color(bg, theme);
-                    let col = (point.column as u32).cast_signed();
+                    let col = (point.column.0 as u32).cast_signed();
 
                     // Try to extend the last region if it's on the same line with the same color
                     if let Some(last_region) = background_regions.last_mut()
@@ -477,12 +478,12 @@ impl TerminalElement {
                     }
                 }
                 // Skip wide character spacers - they're just placeholders for the second cell of wide characters
-                if cell.is_wide_char_spacer() {
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                     continue;
                 }
                 // A tab leaves `\t` in the cell it starts from; shaped as text it advances to a tab stop
                 // instead of by one cell.
-                let character = match cell.character() {
+                let character = match cell.c {
                     '\t' => ' ',
                     character => character,
                 };
@@ -499,7 +500,7 @@ impl TerminalElement {
                 if is_blank(cell) {
                     if let Some(batch) = &current_batch
                         && batch.can_bridge_blanks()
-                        && batch.end_column() + pending_blanks == (point.column as u32).cast_signed()
+                        && batch.end_column() + pending_blanks == (point.column.0 as u32).cast_signed()
                     {
                         pending_blanks += 1;
                     }
@@ -522,7 +523,7 @@ impl TerminalElement {
                     cell_style.color = spotlight.text_color(&mut match_ix, point, cell_style.color);
                 }
 
-                let cell_point = LayoutPoint::new(display_line, (point.column as u32).cast_signed());
+                let cell_point = LayoutPoint::new(display_line, (point.column.0 as u32).cast_signed());
                 if Self::collect_block_element_regions(
                     cell_point,
                     character,
@@ -801,7 +802,7 @@ impl TerminalElement {
         bg: Color,
         colors: &Theme,
         text_style: &TextStyle,
-        hyperlink: Option<(HighlightStyle, &Range)>,
+        hyperlink: Option<(HighlightStyle, &Match)>,
         minimum_contrast: f32,
         contrast_cache: &mut FxHashMap<(Hsla, Hsla), Hsla>,
     ) -> TextRun {
@@ -809,30 +810,33 @@ impl TerminalElement {
         let mut fg = convert_color(fg, colors);
         let bg = convert_color(bg, colors);
 
-        if !skip_contrast && !Self::is_decorative_character(cell.character()) {
+        if !skip_contrast && !Self::is_decorative_character(cell.c) {
             fg = cached_minimum_contrast(contrast_cache, fg, bg, minimum_contrast);
         }
 
         // Use a dim multiplier that stays close to the existing Alacritty look.
-        if cell.is_dim() {
+        if cell.flags.contains(Flags::DIM) {
             fg.a *= 0.7;
         }
 
-        let underline = (cell.has_underline() || cell.hyperlink().is_some()).then(|| UnderlineStyle {
-            color: Some(fg),
-            thickness: Pixels::from(1.0),
-            wavy: cell.has_undercurl(),
-        });
+        let underline =
+            (cell.flags.intersects(Flags::ALL_UNDERLINES) || cell.hyperlink().is_some()).then(|| UnderlineStyle {
+                color: Some(fg),
+                thickness: Pixels::from(1.0),
+                wavy: cell.flags.contains(Flags::UNDERCURL),
+            });
 
-        let strikethrough =
-            cell.has_strikeout().then(|| StrikethroughStyle { color: Some(fg), thickness: Pixels::from(1.0) });
+        let strikethrough = cell
+            .flags
+            .contains(Flags::STRIKEOUT)
+            .then(|| StrikethroughStyle { color: Some(fg), thickness: Pixels::from(1.0) });
 
-        let weight = if cell.is_bold() { FontWeight::BOLD } else { text_style.font_weight };
+        let weight = if cell.flags.contains(Flags::BOLD) { FontWeight::BOLD } else { text_style.font_weight };
 
-        let style = if cell.is_italic() { FontStyle::Italic } else { FontStyle::Normal };
+        let style = if cell.flags.contains(Flags::ITALIC) { FontStyle::Italic } else { FontStyle::Normal };
 
         let mut result = TextRun {
-            len: cell.character().len_utf8(),
+            len: cell.c.len_utf8(),
             color: fg,
             background_color: None,
             font: Font { weight, style, ..text_style.font() },
@@ -841,7 +845,7 @@ impl TerminalElement {
         };
 
         if let Some((style, range)) = hyperlink
-            && range.contains(point)
+            && range.contains(&point)
         {
             if let Some(underline) = style.underline {
                 result.underline = Some(underline);
@@ -887,7 +891,7 @@ impl TerminalElement {
 
         let should_anchor_to_bottom = {
             let content = terminal.read(cx).last_content();
-            content.mode.contains(Modes::ALT_SCREEN) || (content.scrolled_to_bottom && content.bottom_row_occupied)
+            content.mode.contains(TermMode::ALT_SCREEN) || (content.scrolled_to_bottom && content.bottom_row_occupied)
         };
         let scale_factor = window.scale_factor();
         let line_height_device_px = line_height_device_px(line_height, scale_factor);
@@ -970,7 +974,8 @@ impl TerminalElement {
                     if !focus.is_focused(window) {
                         return;
                     }
-                    if button != MouseButton::Left && !terminal.read(cx).last_content.mode.intersects(Modes::MOUSE_MODE)
+                    if button != MouseButton::Left
+                        && !terminal.read(cx).last_content.mode.intersects(TermMode::MOUSE_MODE)
                     {
                         return;
                     }
@@ -987,7 +992,7 @@ impl TerminalElement {
                 let focus = focus.clone();
                 move |event, window, cx| {
                     if button == MouseButton::Right
-                        && !terminal.read(cx).last_content.mode.intersects(Modes::MOUSE_MODE)
+                        && !terminal.read(cx).last_content.mode.intersects(TermMode::MOUSE_MODE)
                     {
                         return;
                     }
@@ -1109,7 +1114,7 @@ impl Element for TerminalElement {
                     if let Some(last_hovered_word) = terminal.last_content.last_hovered_word.as_ref()
                         && registered_hover.hovered_word.id == last_hovered_word.id
                     {
-                        (Some(registered_hover.tooltip.clone()), Some(last_hovered_word.word_match))
+                        (Some(registered_hover.tooltip.clone()), Some(last_hovered_word.word_match.clone()))
                     } else {
                         (None, None)
                     }
@@ -1132,8 +1137,13 @@ impl Element for TerminalElement {
 
             // searches, highlights to a single range representations
             // The active match is the selected one; it takes the active fill instead of the selection's.
-            let selected_range = selection.map(terminal::SelectionRange::point_range);
-            let active_match = selected_range.and_then(|selected| search_matches.binary_search(&selected).ok());
+            let selected_range = selection.map(|selection| selection.start..=selection.end);
+            let active_match = selected_range.as_ref().and_then(|selected| {
+                let key = (selected.start(), selected.end());
+                search_matches
+                    .binary_search_by_key(&key, |search_match| (search_match.start(), search_match.end()))
+                    .ok()
+            });
             let mut relative_highlighted_ranges = Vec::new();
             for (ix, search_match) in search_matches.iter().enumerate() {
                 // The text around the matches is dimmed, so only the active one needs a fill.
@@ -1142,7 +1152,7 @@ impl Element for TerminalElement {
                 } else {
                     (match_border_color, HighlightKind::Match)
                 };
-                relative_highlighted_ranges.push((*search_match, color, kind));
+                relative_highlighted_ranges.push((search_match.clone(), color, kind));
             }
             if let Some(selected) = selected_range
                 && active_match.is_none()
@@ -1237,12 +1247,12 @@ impl Element for TerminalElement {
                 let focused = self.focused;
                 ime_cursor_bounds.map(move |bounds| {
                     let (shape, text) = match cursor.shape {
-                        CursorShape::Block | CursorShape::Underline | CursorShape::Bar if !focused => {
+                        CursorShape::Block | CursorShape::Underline | CursorShape::Beam if !focused => {
                             (EditorCursorShape::Hollow, None)
                         }
                         CursorShape::Block => (EditorCursorShape::Block, Some(cursor_text)),
                         CursorShape::Underline => (EditorCursorShape::Underline, None),
-                        CursorShape::Bar => (EditorCursorShape::Bar, None),
+                        CursorShape::Beam => (EditorCursorShape::Bar, None),
                         CursorShape::HollowBlock => (EditorCursorShape::Hollow, None),
                         CursorShape::Hidden => unreachable!(),
                     };
@@ -1540,11 +1550,11 @@ fn line_height_device_px(line_height: f32, scale_factor: f32) -> i32 {
 }
 
 fn is_blank(cell: &Cell) -> bool {
-    if !matches!(cell.character(), ' ' | '\t') {
+    if !matches!(cell.c, ' ' | '\t') {
         return false;
     }
 
-    if !is_default_background_color(cell.background()) {
+    if !is_default_background_color(cell.bg) {
         return false;
     }
 
@@ -1552,7 +1562,7 @@ fn is_blank(cell: &Cell) -> bool {
         return false;
     }
 
-    if cell.has_visible_style_modifier() {
+    if cell.flags.intersects(Flags::ALL_UNDERLINES | Flags::INVERSE | Flags::STRIKEOUT) {
         return false;
     }
 
@@ -1560,17 +1570,17 @@ fn is_blank(cell: &Cell) -> bool {
 }
 
 fn to_highlighted_range_lines(
-    range: &Range,
+    range: &Match,
     layout: &LayoutState,
     origin: GpuiPoint<Pixels>,
 ) -> Option<(Pixels, Vec<HighlightedRangeLine>)> {
     // Grid lines are negative above the terminal top when scrolled; rendering wants
     // them relative to the viewport instead.
     let display_offset = i32::try_from(layout.display_offset).unwrap_or(i32::MAX);
-    let unclamped_start_line = range.start().line.saturating_add(display_offset);
-    let unclamped_start_column = range.start().column;
-    let unclamped_end_line = range.end().line.saturating_add(display_offset);
-    let unclamped_end_column = range.end().column;
+    let unclamped_start_line = range.start().line.0.saturating_add(display_offset);
+    let unclamped_start_column = range.start().column.0;
+    let unclamped_end_line = range.end().line.0.saturating_add(display_offset);
+    let unclamped_end_column = range.end().column.0;
 
     // Step 2. Clamp range to viewport, and return None if it doesn't overlap
     if unclamped_end_line < 0 || unclamped_start_line > (layout.dimensions.num_lines() as u32).cast_signed() {
@@ -1664,7 +1674,7 @@ enum HighlightKind {
 /// takes one color, kept readable against the active match's fill.
 struct SearchSpotlight<'a> {
     /// In grid order.
-    matches: &'a [Range],
+    matches: &'a [Match],
     active_match: Option<usize>,
     match_text: Hsla,
     active_fill: Hsla,
@@ -1674,10 +1684,10 @@ impl SearchSpotlight<'_> {
     /// The color for text at `point`. `match_ix` is the caller's cursor into the matches;
     /// points must come in grid order.
     fn text_color(&self, match_ix: &mut usize, point: Point, color: Hsla) -> Hsla {
-        while self.matches.get(*match_ix).is_some_and(|range| range.end() < point) {
+        while self.matches.get(*match_ix).is_some_and(|range| *range.end() < point) {
             *match_ix += 1;
         }
-        if !self.matches.get(*match_ix).is_some_and(|range| range.start() <= point) {
+        if !self.matches.get(*match_ix).is_some_and(|range| *range.start() <= point) {
             color.opacity(SPOTLIGHT_DIM)
         } else if self.active_match == Some(*match_ix) {
             ensure_minimum_contrast(self.match_text, self.active_fill, theme::contrast::MINIMUM_CONTRAST)
@@ -1701,6 +1711,8 @@ fn cached_minimum_contrast(
 
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::index::Column;
+    use alacritty_terminal::index::Line;
     use gpui::hsla;
 
     use super::*;
@@ -1715,8 +1727,8 @@ mod tests {
     /// The text of each run `layout_grid` builds for `lines`, one grid line per string.
     fn run_texts(lines: &[&str]) -> Vec<String> {
         let cells = lines.iter().enumerate().flat_map(|(line, text)| {
-            text.chars().enumerate().map(move |(column, c)| IndexedCell {
-                point: Point { line: (line as u32).cast_signed(), column },
+            text.chars().enumerate().map(move |(column, c)| Indexed {
+                point: Point::new(Line((line as u32).cast_signed()), Column(column)),
                 cell: Cell::from(c),
             })
         });
@@ -1728,14 +1740,14 @@ mod tests {
     fn search_spotlight_dims_outside_matches_and_recolors_the_active_one() {
         let white = hsla(0., 0., 1., 1.);
         let gray = hsla(0., 0., 0.6, 1.);
-        let range =
-            |start: usize, end: usize| Range::new(Point { line: 0, column: start }, Point { line: 0, column: end });
+        let range = |start: usize, end: usize| Point::new(Line(0), Column(start))..=Point::new(Line(0), Column(end));
         let matches = [range(2, 3), range(6, 7)];
         let spotlight =
             SearchSpotlight { matches: &matches, active_match: Some(1), match_text: white, active_fill: white };
         let mut match_ix = 0;
-        let colors: Vec<_> =
-            (0..9).map(|column| spotlight.text_color(&mut match_ix, Point { line: 0, column }, gray)).collect();
+        let colors: Vec<_> = (0..9)
+            .map(|column| spotlight.text_color(&mut match_ix, Point::new(Line(0), Column(column)), gray))
+            .collect();
         let dim = gray.opacity(SPOTLIGHT_DIM);
         assert_eq!(colors[..6], [dim, dim, white, white, dim, dim]);
         // White on the white active fill is unreadable, so it is recoloured.

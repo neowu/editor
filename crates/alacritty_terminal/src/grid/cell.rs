@@ -40,6 +40,7 @@ bitflags! {
         // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
         const HIDDEN                    = 0b0000_0001_0000_0000;
         const STRIKEOUT                 = 0b0000_0010_0000_0000;
+        // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
         const LEADING_WIDE_CHAR_SPACER  = 0b0000_0100_0000_0000;
         // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
         const DOUBLE_UNDERLINE          = 0b0000_1000_0000_0000;
@@ -120,7 +121,7 @@ impl ResetDiscriminant<Color> for Cell {
 
 /// Dynamically allocated cell content.
 #[derive(Default, Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CellExtra {
+pub(crate) struct CellExtra {
     zerowidth: ArrayVec<char, MAX_ZEROWIDTH_CHARS>,
     underline_color: Option<Color>,
     hyperlink: Option<Hyperlink>,
@@ -133,7 +134,7 @@ pub struct Cell {
     pub fg: Color,
     pub bg: Color,
     pub flags: Flags,
-    pub extra: Option<Arc<CellExtra>>,
+    pub(crate) extra: Option<Arc<CellExtra>>,
 }
 
 impl Default for Cell {
@@ -146,6 +147,13 @@ impl Default for Cell {
             flags: Flags::empty(),
             extra: None,
         }
+    }
+}
+
+/// A default-styled cell holding `c`.
+impl From<char> for Cell {
+    fn from(c: char) -> Self {
+        Self { c, ..Self::default() }
     }
 }
 
@@ -276,6 +284,13 @@ mod tests {
 
     use super::*;
     use crate::grid::Row;
+
+    #[test]
+    fn cell_from_char_is_default_styled() {
+        let cell = Cell::from('x');
+        assert_eq!(cell.c, 'x');
+        assert_eq!(Cell { c: ' ', ..cell }, Cell::default());
+    }
 
     #[test]
     fn cell_size_is_below_cap() {

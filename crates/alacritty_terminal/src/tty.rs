@@ -14,6 +14,7 @@ mod unix;
 pub(crate) use self::unix::PTY_CHILD_EVENT_TOKEN;
 pub(crate) use self::unix::PTY_READ_WRITE_TOKEN;
 pub use self::unix::Pty;
+pub use self::unix::SignalMask;
 pub use self::unix::new;
 
 /// Configuration for the `Pty` interface.

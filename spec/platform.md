@@ -72,6 +72,13 @@ parsing, path sort orders); `util` has none.
   PTYs are spawned off the main thread; the spawning
   thread temporarily takes the main thread's signal mask so the shell doesn't
   inherit blocked signals (Ctrl-C).
+- Terminal layers: `alacritty_terminal` is the emulator (grid, PTY, search,
+  link detection) and has no gpui; `terminal` is the gpui `Terminal` entity
+  (events, key and mouse mappings, process info) and knows no workspace or UI,
+  so `project` can own terminals; `terminal_view` is the element and panel.
+  The upper two use the emulator's types (`Point`, `Cell`, `TermMode`,
+  `Match`, `Selection`) directly; there is no translation layer or second
+  vocabulary. Code that needs no gpui belongs in the emulator.
 - Running in the background after quit: macOS keeps showing the app as
   running (and lists it under "Allow in the Background") while any process
   it spawned is alive in its coalition. Disclaiming responsibility does not

@@ -29,7 +29,7 @@ mod storage;
 pub use self::row::Row;
 
 /// Trait for determining if a reset should be performed.
-pub trait ResetDiscriminant<T> {
+pub(crate) trait ResetDiscriminant<T> {
     /// Value based on which equality for the reset will be determined.
     fn discriminant(&self) -> T;
 }
@@ -316,7 +316,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
 impl<T> Grid<T> {
     /// Reset a visible region within the grid.
-    pub fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
+    pub(crate) fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
     where
         T: ResetDiscriminant<D> + GridCell + Default,
         D: PartialEq,
@@ -370,7 +370,7 @@ impl<T> Grid<T> {
 
     /// Iterate over all cells in the grid starting at a specific point.
     #[inline]
-    pub fn iter_from(&self, point: Point) -> GridIterator<'_, T> {
+    pub(crate) fn iter_from(&self, point: Point) -> GridIterator<'_, T> {
         let end = Point::new(self.bottommost_line(), self.last_column());
         GridIterator { grid: self, point, end }
     }
@@ -457,7 +457,7 @@ impl<G> Dimensions for Grid<G> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Indexed<T> {
     pub point: Point,
     pub cell: T,
