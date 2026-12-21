@@ -27,7 +27,6 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::grid::cell::Cell;
 use alacritty_terminal::index::Column;
 use alacritty_terminal::index::Dimensions;
-use alacritty_terminal::index::Direction;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::index::Side;
 use alacritty_terminal::sync::FairMutex;
@@ -37,11 +36,8 @@ use alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::hyperlinks::HyperlinkMatch;
-use alacritty_terminal::term::hyperlinks::RegexSearches;
 use alacritty_terminal::term::hyperlinks::hyperlink_at;
 use alacritty_terminal::term::search::Match;
-use alacritty_terminal::term::search::RegexIter;
-use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::selection::Selection;
 use alacritty_terminal::term::selection::SelectionRange;
 use alacritty_terminal::term::selection::SelectionType;
@@ -666,7 +662,6 @@ impl TerminalBuilder {
                 scroll_px: px(0.),
                 next_link_id: 0,
                 selection_phase: SelectionPhase::Ended,
-                hyperlink_regex_searches: RegexSearches::default(),
                 last_mouse_move_time: Instant::now(),
                 last_hyperlink_search_position: None,
                 mouse_down_hyperlink: None,
@@ -788,7 +783,6 @@ pub struct Terminal {
     scroll_px: Pixels,
     next_link_id: usize,
     selection_phase: SelectionPhase,
-    hyperlink_regex_searches: RegexSearches,
     task: Option<TaskState>,
     last_mouse_move_time: Instant,
     last_hyperlink_search_position: Option<GpuiPoint<Pixels>>,
@@ -1013,7 +1007,7 @@ impl Terminal {
 
                 let point = grid_point(*position, self.last_content.terminal_bounds, term.grid().display_offset());
 
-                match hyperlink_at(term, point, &mut self.hyperlink_regex_searches) {
+                match hyperlink_at(term, point) {
                     Some(hyperlink) => {
                         let history_size = term.history_size();
                         self.process_hyperlink(hyperlink, *open, history_size, cx);
@@ -1071,9 +1065,9 @@ impl Terminal {
         }
     }
 
-    fn find_hyperlink_at_point(&mut self, point: Point) -> Option<HyperlinkMatch> {
+    fn find_hyperlink_at_point(&self, point: Point) -> Option<HyperlinkMatch> {
         let term_lock = self.term.lock();
-        hyperlink_at(&term_lock, point, &mut self.hyperlink_regex_searches)
+        hyperlink_at(&term_lock, point)
     }
 
     fn update_selected_word(
@@ -1626,14 +1620,10 @@ impl Terminal {
         }
     }
 
-    pub fn find_matches(&self, mut searcher: RegexSearch, cx: &Context<Self>) -> Task<Vec<Match>> {
+    /// Every literal match of `query` in the scrollback and the screen.
+    pub fn find_matches(&self, query: String, cx: &Context<Self>) -> Task<Vec<Match>> {
         let term = Arc::clone(&self.term);
-        cx.background_spawn(async move {
-            let term = term.lock();
-            let start = Point::new(term.topmost_line(), Column(0));
-            let end = Point::new(term.bottommost_line(), term.last_column());
-            RegexIter::new(start, end, Direction::Right, &*term, &mut searcher).collect()
-        })
+        cx.background_spawn(async move { term.lock().find_literal(&query) })
     }
 
     /// The working directory of the shell or program connected to the PTY.
@@ -2089,6 +2079,35 @@ mod tests {
         assert!(has_text_at(&term, Point::new(Line(0), Column(1))));
         assert!(!has_text_at(&term, Point::new(Line(0), Column(0))));
         assert!(!has_text_at(&term, Point::new(Line(0), Column(2))));
+    }
+
+    #[test]
+    fn search_and_links_reach_scrollback_and_wrapped_rows() {
+        let mut term = test_term();
+        let (columns, lines) = (term.columns(), term.screen_lines());
+        for row in 0..lines * 2 {
+            write_line(&mut term, &format!("row{row} src/a.rs:{row}"));
+            term.carriage_return();
+            term.linefeed();
+        }
+        let long_path = format!("dir/{}", "x".repeat(columns));
+        write_line(&mut term, &long_path);
+        assert!(term.history_size() > lines);
+
+        let top = term.topmost_line();
+        let matches = term.find_literal("row");
+        assert_eq!(matches.len(), lines * 2);
+        assert_eq!(matches[0], Point::new(top, Column(0))..=Point::new(top, Column(2)));
+
+        let link = hyperlink_at(&term, Point::new(top + 1_i32, Column(8))).unwrap();
+        assert_eq!(link.text, "src/a.rs:1");
+        assert_eq!(link.range, Point::new(top + 1_i32, Column(5))..=Point::new(top + 1_i32, Column(14)));
+
+        let bottom = term.bottommost_line();
+        let wrapped = hyperlink_at(&term, Point::new(bottom, Column(0))).unwrap();
+        assert_eq!(wrapped.text, long_path);
+        assert_eq!(wrapped.range, Point::new(bottom - 1_i32, Column(0))..=Point::new(bottom, Column(3)));
+        assert_eq!(term.find_literal(&long_path), [wrapped.range]);
     }
 
     #[test]

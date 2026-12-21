@@ -113,8 +113,8 @@ migrator, or Vim/Helix mode.
     `open_links_in_mouse_mode` setting); the dock button is always shown
     and the dock opens 320px tall; shells keep 10,000 lines of scrollback
     and tasks 100,000; wheel scrolling is unscaled; text is recoloured to
-    `theme::contrast::MINIMUM_CONTRAST`; path links use two built-in
-    regexes (Python tracebacks, plain paths) with a 1ms search budget;
+    `theme::contrast::MINIMUM_CONTRAST`; path links come from a
+    built-in scanner (Python traceback frames, else plain paths);
   - worktree: symlinked directories are scanned only once expanded (no
     `scan_symlinks` setting);
   - git panel: no file icons, no count badge, does not open on startup;

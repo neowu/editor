@@ -484,18 +484,6 @@ pub struct GridIterator<'a, T> {
     end: Point,
 }
 
-impl<'a, T> GridIterator<'a, T> {
-    /// Current iterator position.
-    pub(crate) const fn point(&self) -> Point {
-        self.point
-    }
-
-    /// Cell at the current iterator position.
-    pub(crate) fn cell(&self) -> &'a T {
-        &self.grid[self.point]
-    }
-}
-
 impl<'a, T> Iterator for GridIterator<'a, T> {
     type Item = Indexed<&'a T>;
 
@@ -699,8 +687,8 @@ mod tests {
 
         assert_eq!(None, iter.prev());
         assert_indexed(1, iter.next());
-        assert_eq!(Column(1), iter.point().column);
-        assert_eq!(0, iter.point().line);
+        assert_eq!(Column(1), iter.point.column);
+        assert_eq!(0, iter.point.line);
 
         assert_indexed(2, iter.next());
         assert_indexed(3, iter.next());
@@ -708,15 +696,12 @@ mod tests {
 
         // Test line-wrapping.
         assert_indexed(5, iter.next());
-        assert_eq!(Column(0), iter.point().column);
-        assert_eq!(1, iter.point().line);
+        assert_eq!(Column(0), iter.point.column);
+        assert_eq!(1, iter.point.line);
 
         assert_indexed(4, iter.prev());
-        assert_eq!(Column(4), iter.point().column);
-        assert_eq!(0, iter.point().line);
-
-        // Make sure iter.cell() returns the current iterator position.
-        assert_eq!(&4, iter.cell());
+        assert_eq!(Column(4), iter.point.column);
+        assert_eq!(0, iter.point.line);
 
         // Test that iter ends at end of grid.
         let mut final_iter = grid.iter_from(Point { line: Line(4), column: Column(4) });

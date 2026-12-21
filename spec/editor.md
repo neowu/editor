@@ -363,6 +363,8 @@
     The regex toggle is a preference kept across items; it only applies
     where the item supports it, so a query carried into a terminal is
     searched literally.
+    Case is ignored unless the query has an uppercase letter. A match may
+    span soft-wrapped rows, never a hard line break.
   - While there are matches, the text outside them is dimmed
     (`ui::utils::SPOTLIGHT_DIM`) so they stand out. Every match is the same
     rounded box, kept 1px inside its line so boxes on neighbouring lines

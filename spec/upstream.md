@@ -74,7 +74,8 @@ any other. The revision says where the copy started, not what it tracks.
   fixed-size OSC buffer, the `serde`/`std`/`ansi` feature gates (always on),
   and ref-test recording in the event loop.
 - Removed as unused by the editor: vi mode (`vi_mode.rs`, the vi cursor and
-  `TermMode::VI`), damage tracking, `RegexSearch` `search_next`, the macOS
+  `TermMode::VI`), damage tracking, regex search (`RegexSearch`, `RegexIter`,
+  the `regex-automata` dependency, `Boundary::None`), the macOS
   working-directory lookup (`foreground_process_path`; the editor has its own
   in `pty_info.rs`), `setup_env` and the terminfo probe, the viewport/point
   helpers, unused C0 constants and colour helpers, debug assertions. An
@@ -85,7 +86,8 @@ any other. The revision says where the copy started, not what it tracks.
   and `mod.rs` files are `<module>.rs`. `alacritty_terminal` no longer
   re-exports `vte`; users depend on `vte` directly.
 - Added, with no upstream counterpart: `term::hyperlinks` (the URL or path
-  under a grid point), `Term::clear_keeping_cursor_line`, `tty::SignalMask`
+  under a grid point), `Term::find_literal` (literal search over rows joined
+  across soft wraps; smart case), `Term::clear_keeping_cursor_line`, `tty::SignalMask`
   with the `child_signal_mask` argument of `tty::new`, `Clone` on
   `grid::Indexed`, `vte::strip_ansi_text`, `OSC 133` shell integration
   marks (`Handler::prompt_mark`, `Event::PromptMark`), and `OSC 7501` program

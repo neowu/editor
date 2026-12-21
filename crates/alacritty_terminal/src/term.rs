@@ -45,10 +45,8 @@ use crate::grid::Scroll;
 use crate::grid::cell::Cell;
 use crate::grid::cell::Flags;
 use crate::grid::cell::LineLength as _;
-use crate::index::Boundary;
 use crate::index::Column;
 use crate::index::Dimensions;
-use crate::index::Direction;
 use crate::index::Line;
 use crate::index::Point;
 use crate::term::color::Colors;
@@ -556,34 +554,6 @@ impl<T> Term<T> {
             let lines = point.line + display_offset - screen_lines + 1_i32;
             self.scroll_display(Scroll::Delta(-lines.0));
         }
-    }
-
-    /// Jump to the end of a wide cell.
-    fn expand_wide(&self, mut point: Point, direction: Direction) -> Point {
-        let flags = self.grid[point.line][point.column].flags;
-
-        match direction {
-            Direction::Right if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) => {
-                point.column = Column(1);
-                point.line += 1;
-            }
-            Direction::Right if flags.contains(Flags::WIDE_CHAR) => {
-                point.column = cmp::min(point.column + 1, self.last_column());
-            }
-            Direction::Left if flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) => {
-                if flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    point.column -= 1;
-                }
-
-                let prev = point.sub(self, Boundary::Grid, 1);
-                if self.grid[prev].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-                    point = prev;
-                }
-            }
-            Direction::Left | Direction::Right => (),
-        }
-
-        point
     }
 
     #[inline]

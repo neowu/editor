@@ -5,7 +5,6 @@ use std::cmp::Ord;
 /// Indexing types and implementations for Grid and Line.
 use std::cmp::Ordering;
 /// Indexing types and implementations for Grid and Line.
-use std::cmp::max;
 /// Indexing types and implementations for Grid and Line.
 use std::cmp::min;
 use std::fmt;
@@ -38,9 +37,6 @@ pub(crate) enum Boundary {
 
     /// Topmost line in history until the bottommost line in the terminal.
     Grid,
-
-    /// Unbounded.
-    None,
 }
 
 /// Index in the grid using row, column notation.
@@ -103,10 +99,6 @@ impl Point {
             Boundary::Cursor | Boundary::Grid if self.line > bottommost_line => {
                 Point::new(bottommost_line, last_column)
             }
-            Boundary::None => {
-                self.line = self.line.grid_clamp(dimensions, boundary);
-                self
-            }
             Boundary::Cursor | Boundary::Grid => self,
         }
     }
@@ -129,36 +121,6 @@ impl<L: Ord, C: Ord> Ord for Point<L, C> {
 /// A line.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Default, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Line(pub i32);
-
-impl Line {
-    /// Clamp a line to a grid boundary.
-    #[must_use]
-    #[expect(clippy::modulo_arithmetic, reason = "wraps with the sign of the offset")]
-    fn grid_clamp<D: Dimensions>(self, dimensions: &D, boundary: Boundary) -> Self {
-        match boundary {
-            Boundary::Cursor => max(Line(0), min(dimensions.bottommost_line(), self)),
-            Boundary::Grid => {
-                let bottommost_line = dimensions.bottommost_line();
-                let topmost_line = dimensions.topmost_line();
-                max(topmost_line, min(bottommost_line, self))
-            }
-            Boundary::None => {
-                let screen_lines = dimensions.screen_lines() as i32;
-                let total_lines = dimensions.total_lines() as i32;
-
-                if self >= screen_lines {
-                    let topmost_line = dimensions.topmost_line();
-                    let extra = (self.0 - screen_lines) % total_lines;
-                    topmost_line + extra
-                } else {
-                    let bottommost_line = dimensions.bottommost_line();
-                    let extra = (self.0 - screen_lines + 1) % total_lines;
-                    bottommost_line + extra
-                }
-            }
-        }
-    }
-}
 
 impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -435,16 +397,6 @@ mod tests {
     }
 
     #[test]
-    fn sub_none_clamp() {
-        let size = (10, 42);
-        let point = Point::new(Line(0), Column(0));
-
-        let result = point.sub(&size, Boundary::None, 1);
-
-        assert_eq!(result, Point::new(Line(9), Column(41)));
-    }
-
-    #[test]
     fn add() {
         let size = (10, 42);
         let point = Point::new(Line(0), Column(13));
@@ -482,15 +434,5 @@ mod tests {
         let result = point.add(&size, Boundary::Grid, 1);
 
         assert_eq!(result, point);
-    }
-
-    #[test]
-    fn add_none_clamp() {
-        let size = (10, 42);
-        let point = Point::new(Line(9), Column(41));
-
-        let result = point.add(&size, Boundary::None, 1);
-
-        assert_eq!(result, Point::new(Line(0), Column(0)));
     }
 }

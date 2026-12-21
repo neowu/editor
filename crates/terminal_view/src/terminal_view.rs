@@ -26,7 +26,6 @@ use actions::terminal::ShowCharacterPalette;
 use actions::workspace::NewTerminal;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::search::Match;
-use alacritty_terminal::term::search::RegexSearch;
 use editor::Editor;
 use editor::blink_manager::BlinkManager;
 use exception::Exception;
@@ -1255,11 +1254,7 @@ impl SearchableItem for TerminalView {
         cx: &mut Context<Self>,
     ) -> Task<Vec<Self::Match>> {
         // Terminal search is always literal.
-        if let Ok(s) = RegexSearch::new(&regex::escape(query.as_str())) {
-            self.terminal().update(cx, |term, cx| term.find_matches(s, cx))
-        } else {
-            Task::ready(vec![])
-        }
+        self.terminal().update(cx, |term, cx| term.find_matches(query.as_str().to_owned(), cx))
     }
 
     /// Reports back to the search toolbar what the active match should be (the selection).

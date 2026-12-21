@@ -1,35 +1,32 @@
 //! Finds the URL or file path under a grid point: OSC 8 links first, then URLs, then paths.
 
-use std::fmt::Write as _;
 use std::ops::Index as _;
 use std::ops::Range;
-use std::time::Duration;
-use std::time::Instant;
 
-use log::warn;
-use regex::Regex;
 use url::Url;
 
 use crate::event::EventListener;
-use crate::grid::cell::Flags;
 use crate::index::Boundary;
-use crate::index::Column;
 use crate::index::Dimensions as _;
-use crate::index::Direction;
 use crate::index::Point;
 use crate::term::Term;
 use crate::term::search::Match;
-use crate::term::search::RegexIter;
-use crate::term::search::RegexSearch;
 
-const URL_REGEX: &str = r#"(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|https://|http://|news:|file://|git://|ssh:|ftp://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>"\s{-}\^⟨⟩`']+"#;
-const WIDE_CHAR_SPACERS: Flags =
-    Flags::from_bits(Flags::LEADING_WIDE_CHAR_SPACER.bits() | Flags::WIDE_CHAR_SPACER.bits()).unwrap();
-
-pub struct RegexSearches {
-    url_regex: Option<RegexSearch>,
-    path_hyperlink_regexes: Vec<Regex>,
-}
+const URL_SCHEMES: [&str; 13] = [
+    "ipfs:",
+    "ipns:",
+    "magnet:",
+    "mailto:",
+    "gemini://",
+    "gopher://",
+    "https://",
+    "http://",
+    "news:",
+    "file://",
+    "git://",
+    "ssh:",
+    "ftp://",
+];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HyperlinkMatch {
@@ -39,47 +36,8 @@ pub struct HyperlinkMatch {
     pub range: Match,
 }
 
-impl Default for RegexSearches {
-    fn default() -> Self {
-        Self { url_regex: RegexSearch::new(URL_REGEX).ok(), path_hyperlink_regexes: path_hyperlink_regexes() }
-    }
-}
-
-const PATH_HYPERLINK_TIMEOUT: Duration = Duration::from_millis(1);
-
-/// Python tracebacks, then a general path with an optional line/column suffix.
-fn path_hyperlink_regexes() -> Vec<Regex> {
-    let patterns = [
-        "File \"(?<path>[^\"]+)\", line (?<line>[0-9]+)".to_owned(),
-        [
-            "(?x)",
-            "(?<path>",
-            "    (",
-            "        # multi-char path: first char (not opening delimiter, space, or box drawing char)",
-            "        [^({\\[<\"'`\\ \\u2500-\\u257F]",
-            "        # middle chars: non-space, and colon/paren only if not followed by digit/paren/space",
-            "        ([^\\ :(]|[:(][^0-9()\\ ])*",
-            "        # last char: not closing delimiter or colon",
-            "        [^()}\\]>\"'`.,;:\\ ]",
-            "    |",
-            "        # single-char path: not delimiter, punctuation, space, or box drawing char",
-            "        [^(){}\\[\\]<>\"'`.,;:\\ \\u2500-\\u257F]",
-            "    )",
-            "    # optional line/column suffix (included in path for PathWithPosition::parse_str)",
-            "    (:+[0-9]+(:[0-9]+)?|:?\\([0-9]+([,:]?[0-9]+)?\\))?",
-            ")",
-        ]
-        .join("\n"),
-    ];
-    patterns.iter().map(|pattern| Regex::new(pattern).expect("built-in path regex compiles")).collect()
-}
-
 /// The link at `point`, which is clamped to the grid.
-pub fn hyperlink_at<T: EventListener>(
-    term: &Term<T>,
-    point: Point,
-    regex_searches: &mut RegexSearches,
-) -> Option<HyperlinkMatch> {
+pub fn hyperlink_at<T: EventListener>(term: &Term<T>, point: Point) -> Option<HyperlinkMatch> {
     let point = point.grid_clamp(term, Boundary::Grid);
     let grid = term.grid();
     let link = grid.index(point).hyperlink();
@@ -107,21 +65,27 @@ pub fn hyperlink_at<T: EventListener>(
 
         Some((url, true, url_match))
     } else {
-        let (line_start, line_end) = (term.line_search_left(point), term.line_search_right(point));
-        let url_match = regex_searches.url_regex.as_mut().and_then(|url_regex| {
-            RegexIter::new(line_start, line_end, Direction::Right, term, url_regex).find(|rm| rm.contains(&point)).map(
-                |url_match| {
-                    let url = term.bounds_to_string(*url_match.start(), *url_match.end());
-                    sanitize_url_punctuation(url, url_match, term)
-                },
-            )
-        });
+        let first = term.line_search_left(point).line;
+        let (mut chars, mut cells) = (Vec::new(), Vec::new());
+        term.flatten_line(first, |c| if c == '\t' { ' ' } else { c }, &mut chars, &mut cells);
+        let offset = (point.line.0 - first.0) as usize * term.columns() + point.column.0;
+        let hovered = cells.partition_point(|cell| *cell as usize <= offset).checked_sub(1)?;
+        let to_match = |range: Range<usize>| {
+            Some(term.cells_to_match(first, &cells, range)).filter(|range| range.contains(&point))
+        };
 
-        if let Some((url, url_match)) = url_match {
+        if let Some(url_match) = url_range(&chars, hovered).and_then(to_match) {
+            let url = term.bounds_to_string(*url_match.start(), *url_match.end());
+            let (url, url_match) = sanitize_url_punctuation(url, url_match, term);
             Some((url, true, url_match))
         } else {
-            path_match(term, line_start, line_end, point, &mut regex_searches.path_hyperlink_regexes)
-                .map(|(path, path_match)| (path, false, path_match))
+            let link = path_link(&chars, hovered)?;
+            let mut path: String = chars[link.path].iter().collect();
+            if let Some(line) = link.line {
+                path.push(':');
+                path.push_str(&line.to_string());
+            }
+            Some((path, false, to_match(link.link)?))
         }
     };
 
@@ -205,16 +169,196 @@ fn sanitize_url_punctuation<T: EventListener>(url: String, url_match: Match, ter
     }
 }
 
+/// The URL around `hovered`: from the first scheme in the run of URL chars to the end of the run.
+fn url_range(chars: &[char], hovered: usize) -> Option<Range<usize>> {
+    if !is_url_char(chars[hovered]) {
+        return None;
+    }
+    let start = chars[..hovered].iter().rposition(|c| !is_url_char(*c)).map_or(0, |index| index + 1);
+    let end = chars[hovered..].iter().position(|c| !is_url_char(*c)).map_or(chars.len(), |index| hovered + index);
+    // Every scheme has one colon and something must follow the scheme, so only colons are tried.
+    let scheme_start = (start..end).filter(|at| chars[*at] == ':').find_map(|colon| {
+        URL_SCHEMES.iter().find_map(|scheme| {
+            let scheme_start = colon.checked_sub(scheme.find(':')?).filter(|scheme_start| *scheme_start >= start)?;
+            let rest = &chars[scheme_start..end];
+            (rest.len() > scheme.len() && scheme.chars().zip(rest).all(|(s, c)| s == *c)).then_some(scheme_start)
+        })
+    })?;
+    (scheme_start <= hovered).then_some(scheme_start..end)
+}
+
+const fn is_url_char(c: char) -> bool {
+    !(c.is_control()
+        || c.is_whitespace()
+        || matches!(c, '<' | '>' | '"' | '{' | '|' | '}' | '^' | '⟨' | '⟩' | '`' | '\''))
+}
+
+/// Char ranges of a path link in a flattened line.
+#[derive(Debug, Eq, PartialEq)]
+struct PathLink {
+    link: Range<usize>,
+    path: Range<usize>,
+    line: Option<u32>,
+}
+
+/// The path link around `hovered`. A line with Python traceback frames links only those.
+fn path_link(chars: &[char], hovered: usize) -> Option<PathLink> {
+    let frames = python_frames(chars);
+    let mut found = if frames.is_empty() {
+        let path = plain_path(chars, hovered)?;
+        PathLink { link: path.clone(), path, line: None }
+    } else {
+        frames.into_iter().find(|frame| frame.link.contains(&hovered))?
+    };
+
+    // Strip delimiter parens like `Update(.claude/SKILL.md)`, mirroring
+    // `sanitize_url_punctuation` for trailing `)` in URLs.
+    if let Some(trim) = first_unbalanced_open_paren(&chars[found.path.clone()]) {
+        found.path.start += trim;
+        found.link.start = found.link.start.max(found.path.start);
+    }
+    found.link.contains(&hovered).then_some(found)
+}
+
+/// Every `File "<path>", line <number>` in the line.
+fn python_frames(chars: &[char]) -> Vec<PathLink> {
+    const OPEN: [char; 6] = ['F', 'i', 'l', 'e', ' ', '"'];
+    const LINE: [char; 8] = ['"', ',', ' ', 'l', 'i', 'n', 'e', ' '];
+
+    let mut frames = Vec::new();
+    let mut from = 0;
+    while let Some(found) = chars[from..].iter().position(|c| *c == OPEN[0]) {
+        let start = from + found;
+        if !chars[start..].starts_with(&OPEN) {
+            from = start + 1;
+            continue;
+        }
+        let path_start = start + OPEN.len();
+        let Some(path_len) = chars[path_start..].iter().position(|c| *c == '"') else { break };
+        let quote = path_start + path_len;
+        let number_start = quote + LINE.len();
+        let number_len = if chars[quote..].starts_with(&LINE) { digits(&chars[number_start..]) } else { 0 };
+        if path_len == 0 || number_len == 0 {
+            // Any `File "` whose path would end at this quote fails the same way.
+            from = (start + 1).max(quote + 1 - OPEN.len());
+            continue;
+        }
+
+        from = number_start + number_len;
+        let line = chars[number_start..from].iter().collect::<String>().parse().ok();
+        frames.push(PathLink { link: start..from, path: path_start..quote, line });
+    }
+    frames
+}
+
+/// The plain path around `hovered`, with any line/column suffix. Paths never hold a space, so
+/// only the word around `hovered` is scanned, taking paths left to right.
+fn plain_path(chars: &[char], hovered: usize) -> Option<Range<usize>> {
+    let start = chars[..hovered].iter().rposition(|c| *c == ' ').map_or(0, |index| index + 1);
+    let end = chars[hovered..].iter().position(|c| *c == ' ').map_or(chars.len(), |index| hovered + index);
+    let word = &chars[start..end];
+    let body_ends = path_body_ends(word);
+    let mut at = 0;
+    while start + at <= hovered && at < word.len() {
+        match path_end(word, &body_ends, at) {
+            Some(path_end) if hovered < start + path_end => return Some(start + at..start + path_end),
+            Some(path_end) => at = path_end,
+            None => at += 1,
+        }
+    }
+    None
+}
+
+/// For each index of a space-free `word`, the end of the longest path whose second char is at
+/// that index, zero when there is none. Computed right to left so a scan stays linear.
+fn path_body_ends(word: &[char]) -> Vec<usize> {
+    let mut ends = vec![0; word.len() + 2];
+    for at in (0..word.len()).rev() {
+        let c = word[at];
+        let step = match c {
+            // A colon or paren stays in the path unless a digit, paren or the end follows.
+            ':' | '(' => usize::from(word.get(at + 1).is_some_and(|next| !matches!(next, '0'..='9' | '(' | ')'))) * 2,
+            _ => 1,
+        };
+        let later = if step == 0 { 0 } else { ends[at + step] };
+        // A path does not end with a closing delimiter or punctuation.
+        let can_end = !matches!(c, '(' | ')' | '}' | ']' | '>' | '"' | '\'' | '`' | '.' | ',' | ';' | ':');
+        ends[at] = if later != 0 {
+            later
+        } else if can_end {
+            at + 1
+        } else {
+            0
+        };
+    }
+    ends
+}
+
+/// The end of the longest path starting at `start`, suffix included.
+fn path_end(word: &[char], body_ends: &[usize], start: usize) -> Option<usize> {
+    let first = word[start];
+    let is_box_drawing = ('\u{2500}'..='\u{257F}').contains(&first);
+    // A path of two or more chars does not start with an opening delimiter.
+    let body_end = if matches!(first, '(' | '{' | '[' | '<' | '"' | '\'' | '`') || is_box_drawing {
+        0
+    } else {
+        body_ends[start + 1]
+    };
+    let is_single_char_path = !is_box_drawing
+        && !matches!(first, '(' | ')' | '{' | '}' | '[' | ']' | '<' | '>' | '"' | '\'' | '`' | '.' | ',' | ';' | ':');
+    let end = if body_end != 0 {
+        body_end
+    } else if is_single_char_path {
+        start + 1
+    } else {
+        return None;
+    };
+    Some(end + position_suffix_len(&word[end..]))
+}
+
+/// The length of a leading `:line`, `:line:column`, `(line)` or `(line,column)`, zero without one.
+fn position_suffix_len(chars: &[char]) -> usize {
+    let colons = chars.iter().take_while(|c| **c == ':').count();
+    let line = digits(&chars[colons..]);
+    if colons > 0 && line > 0 {
+        let len = colons + line;
+        let column = if chars.get(len) == Some(&':') { digits(&chars[len + 1..]) } else { 0 };
+        return if column > 0 { len + 1 + column } else { len };
+    }
+
+    let mut len = usize::from(colons > 0);
+    if chars.get(len) != Some(&'(') {
+        return 0;
+    }
+    len += 1;
+    let line = digits(&chars[len..]);
+    if line == 0 {
+        return 0;
+    }
+    len += line;
+    if matches!(chars.get(len), Some(',' | ':')) {
+        let column = digits(&chars[len + 1..]);
+        if column > 0 {
+            len += 1 + column;
+        }
+    }
+    if chars.get(len) == Some(&')') { len + 1 } else { 0 }
+}
+
+fn digits(chars: &[char]) -> usize {
+    chars.iter().take_while(|c| c.is_ascii_digit()).count()
+}
+
 /// Strips prefixes like `Update(` from path matches while keeping balanced parens
 /// in filenames like `file(copy).txt`.
-fn first_unbalanced_open_paren(s: &str) -> Option<usize> {
+fn first_unbalanced_open_paren(chars: &[char]) -> Option<usize> {
     let mut balance: i32 = 0;
     let mut first_unmatched = None;
-    for (i, c) in s.char_indices() {
+    for (i, c) in chars.iter().enumerate() {
         match c {
             '(' => {
                 if balance == 0 {
-                    first_unmatched = Some(i + c.len_utf8());
+                    first_unmatched = Some(i + 1);
                 }
                 balance += 1;
             }
@@ -231,159 +375,31 @@ fn first_unbalanced_open_paren(s: &str) -> Option<usize> {
     first_unmatched.filter(|_| balance > 0)
 }
 
-fn path_match<T>(
-    term: &Term<T>,
-    line_start: Point,
-    line_end: Point,
-    hovered: Point,
-    path_hyperlink_regexes: &mut Vec<Regex>,
-) -> Option<(String, Match)> {
-    let search_start_time = Instant::now();
-
-    let timed_out = || {
-        let elapsed_time = Instant::now().saturating_duration_since(search_start_time);
-        (elapsed_time > PATH_HYPERLINK_TIMEOUT).then_some(elapsed_time.as_millis())
-    };
-
-    // Built cell by cell since `bounds_to_string` compresses tabs into one space and we
-    // need a cell accurate line.
-    let mut line = String::with_capacity((line_end.line.0 - line_start.line.0 + 1) as usize * term.grid().columns());
-    let first_cell = &term.grid()[line_start];
-    let mut prev_len = 0;
-    line.push(first_cell.c);
-    let mut hovered_point_byte_offset = (line_start == hovered).then_some(0);
-
-    for cell in term.grid().iter_from(line_start) {
-        if cell.point > line_end {
-            break;
-        }
-
-        if !cell.flags.intersects(WIDE_CHAR_SPACERS) {
-            prev_len = line.len();
-            match cell.c {
-                ' ' | '\t' => line.push(' '),
-                c => line.push(c),
-            }
-        }
-
-        if cell.point == hovered {
-            hovered_point_byte_offset = Some(prev_len);
-        }
-    }
-    let line = line.trim_ascii_end();
-    let hovered_point_byte_offset = hovered_point_byte_offset?;
-    if line.len() <= hovered_point_byte_offset {
-        return None;
-    }
-    let found_from_range =
-        |path_range: Range<usize>, link_range: Range<usize>, position: Option<(u32, Option<u32>)>| {
-            let advance_point_by_str = |mut point: Point, s: &str| {
-                for _ in s.chars() {
-                    point = term.expand_wide(point, Direction::Right).add(term, Boundary::Grid, 1);
-                }
-
-                // There does not appear to be an alacritty api that is
-                // "move to start of current wide char", so we have to do it ourselves.
-                let flags = term.grid().index(point).flags;
-                if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-                    Point::new(point.line + 1, Column(0))
-                } else if flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    Point::new(point.line, point.column - 1)
-                } else {
-                    point
-                }
-            };
-
-            let link_start = advance_point_by_str(line_start, &line[..link_range.start]);
-            let link_end = advance_point_by_str(link_start, &line[link_range]);
-            let link_match = link_start..=term.expand_wide(link_end, Direction::Left).sub(term, Boundary::Grid, 1);
-
-            (
-                {
-                    let mut path = line[path_range].to_string();
-                    position.inspect(|(line, column)| {
-                        write!(path, ":{line}").expect("writing to a String cannot fail");
-                        if let Some(column) = column {
-                            write!(path, ":{column}").expect("writing to a String cannot fail");
-                        }
-                    });
-                    path
-                },
-                link_match,
-            )
-        };
-
-    for regex in path_hyperlink_regexes {
-        let mut path_found = false;
-
-        for (line_start_offset, captures) in regex.captures_iter(line).map(|captures| (0_usize, captures)) {
-            path_found = true;
-            let match_range = captures.get(0).expect("capture group 0 always exists").range();
-            let (mut path_range, line_column) = if let Some(path) = captures.name("path") {
-                let parse = |name: &str| {
-                    let capture = captures.name(name)?;
-                    capture.as_str().parse().ok()
-                };
-
-                (path.range(), parse("line").map(|line| (line, parse("column"))))
-            } else {
-                (match_range.clone(), None)
-            };
-            let mut link_range = captures.name("link").map_or_else(|| match_range.clone(), |link| link.range());
-
-            path_range.start += line_start_offset;
-            path_range.end += line_start_offset;
-            link_range.start += line_start_offset;
-            link_range.end += line_start_offset;
-
-            // Strip delimiter parens like `Update(.claude/SKILL.md)`, mirroring
-            // `sanitize_url_punctuation` for trailing `)` in URLs.
-            if let Some(trim) = first_unbalanced_open_paren(&line[path_range.clone()]) {
-                path_range.start += trim;
-                link_range.start = link_range.start.max(path_range.start);
-            }
-
-            if !link_range.contains(&hovered_point_byte_offset) {
-                // No match, just skip.
-                continue;
-            }
-            let found = found_from_range(path_range, link_range, line_column);
-
-            if found.1.contains(&hovered) {
-                return Some(found);
-            }
-        }
-
-        if path_found {
-            return None;
-        }
-
-        if let Some(timed_out_ms) = timed_out() {
-            warn!("Timed out processing path hyperlink regexes after {timed_out_ms}ms");
-            return None;
-        }
-    }
-
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use vte::ansi::Hyperlink as VteHyperlink;
 
     use super::*;
+    use crate::grid::cell::Flags;
     use crate::grid::cell::Hyperlink;
+    use crate::index::Column;
     use crate::index::Line;
     use crate::term::tests::mock_term;
+
+    fn chars(text: &str) -> Vec<char> {
+        text.chars().collect()
+    }
+
+    fn point(line: i32, column: usize) -> Point {
+        Point::new(Line(line), Column(column))
+    }
 
     #[test]
     fn hyperlink_at_finds_urls_then_paths() {
         let term =
             mock_term("see https://example.com/a(b). ok\r\nerror at src/main.rs:10:5.\r\nopen file:///tmp/a.txt");
-        let mut searches = RegexSearches::default();
-        let point = |line: i32, column: usize| Point::new(Line(line), Column(column));
 
-        let url = hyperlink_at(&term, point(0, 8), &mut searches).unwrap();
+        let url = hyperlink_at(&term, point(0, 8)).unwrap();
         assert_eq!(
             url,
             HyperlinkMatch {
@@ -392,17 +408,59 @@ mod tests {
                 range: point(0, 4)..=point(0, 27)
             }
         );
+        // The trimmed full stop still belongs to the link's hover area.
+        assert_eq!(hyperlink_at(&term, point(0, 28)), Some(url));
 
-        let path = hyperlink_at(&term, point(1, 12), &mut searches).unwrap();
+        let path = hyperlink_at(&term, point(1, 12)).unwrap();
         assert_eq!(
             path,
             HyperlinkMatch { text: "src/main.rs:10:5".to_owned(), is_url: false, range: point(1, 9)..=point(1, 24) }
         );
 
-        let file_url = hyperlink_at(&term, point(2, 8), &mut searches).unwrap();
+        let file_url = hyperlink_at(&term, point(2, 8)).unwrap();
         assert_eq!((file_url.text.as_str(), file_url.is_url), ("/tmp/a.txt", false));
 
-        assert_eq!(hyperlink_at(&term, point(0, 3), &mut searches), None);
+        assert_eq!(hyperlink_at(&term, point(0, 3)), None);
+        assert_eq!(hyperlink_at(&term, point(1, 26)), None);
+    }
+
+    #[test]
+    fn hyperlink_at_follows_wrapped_rows_and_wide_chars() {
+        let term = mock_term("at src/mai\nn.rs:7 xy\r\n字/a.rs 字");
+
+        let path = hyperlink_at(&term, point(1, 1)).unwrap();
+        assert_eq!(
+            path,
+            HyperlinkMatch { text: "src/main.rs:7".to_owned(), is_url: false, range: point(0, 3)..=point(1, 5) }
+        );
+
+        // Hovering the spacer of a wide char hits the char.
+        let wide = hyperlink_at(&term, point(2, 1)).unwrap();
+        assert_eq!(
+            wide,
+            HyperlinkMatch { text: "字/a.rs".to_owned(), is_url: false, range: point(2, 0)..=point(2, 6) }
+        );
+        let ends_wide = hyperlink_at(&term, point(2, 9)).unwrap();
+        assert_eq!(ends_wide.range, point(2, 8)..=point(2, 9));
+    }
+
+    #[test]
+    fn hyperlink_at_reads_tabs_as_spaces_and_python_frames() {
+        let mut term = mock_term("a/b.rs c");
+        term.grid[Line(0)][Column(6)].c = '\t';
+        assert_eq!(hyperlink_at(&term, point(0, 2)).unwrap().range, point(0, 0)..=point(0, 5));
+        assert_eq!(hyperlink_at(&term, point(0, 6)), None);
+
+        // A skipped spacer cell does not shift the link's cells.
+        let mut term = mock_term("a/b.rs c  File \"x y.py\", line 12, in z");
+        term.grid[Line(0)][Column(8)].flags.insert(Flags::LEADING_WIDE_CHAR_SPACER);
+        let frame = hyperlink_at(&term, point(0, 20)).unwrap();
+        assert_eq!(
+            frame,
+            HyperlinkMatch { text: "x y.py:12".to_owned(), is_url: false, range: point(0, 10)..=point(0, 31) }
+        );
+        // Only the frame is a link on a traceback line.
+        assert_eq!(hyperlink_at(&term, point(0, 2)), None);
     }
 
     #[test]
@@ -412,30 +470,154 @@ mod tests {
         for column in 0..4 {
             term.grid[Line(0)][Column(column)].set_hyperlink(Some(link.clone()));
         }
-        let mut searches = RegexSearches::default();
 
-        let osc8 = hyperlink_at(&term, Point::new(Line(0), Column(2)), &mut searches).unwrap();
+        let osc8 = hyperlink_at(&term, point(0, 2)).unwrap();
         assert_eq!(
             osc8,
-            HyperlinkMatch {
-                text: "https://osc8.example".to_owned(),
-                is_url: true,
-                range: Point::new(Line(0), Column(0))..=Point::new(Line(0), Column(3))
-            }
+            HyperlinkMatch { text: "https://osc8.example".to_owned(), is_url: true, range: point(0, 0)..=point(0, 3) }
         );
 
-        let above_the_grid = hyperlink_at(&term, Point::new(Line(-50), Column(500)), &mut searches);
+        let above_the_grid = hyperlink_at(&term, Point::new(Line(-50), Column(500)));
         assert_eq!(above_the_grid, Some(osc8));
     }
 
     #[test]
-    fn path_hyperlink_regexes_match_python_and_plain_paths() {
-        let regexes = path_hyperlink_regexes();
-        assert_eq!(regexes.len(), 2);
-        let captures = regexes[0].captures("File \"a/b.py\", line 12").unwrap();
-        assert_eq!(&captures["path"], "a/b.py");
-        assert_eq!(&captures["line"], "12");
-        assert_eq!(&regexes[1].captures("src/main.rs:10:5.").unwrap()["path"], "src/main.rs:10:5");
-        assert_eq!(RegexSearches::default().path_hyperlink_regexes.len(), 2);
+    fn url_range_starts_at_the_first_scheme_of_the_run() {
+        let line = chars("xhttps://a.b/http://c <ssh:host> http:// HTTPS://x mailto: news:a");
+        assert_eq!(url_range(&line, 5), Some(1..21));
+        assert_eq!(url_range(&line, 20), Some(1..21));
+        // Before the scheme, on a delimiter, and in a run without a scheme.
+        assert_eq!(url_range(&line, 0), None);
+        assert_eq!(url_range(&line, 21), None);
+        assert_eq!(url_range(&line, 22), None);
+        assert_eq!(url_range(&line, 25), Some(23..31));
+        // A scheme needs something after it, and is case sensitive.
+        assert_eq!(url_range(&line, 35), None);
+        assert_eq!(url_range(&line, 43), None);
+        assert_eq!(url_range(&line, 53), None);
+        assert_eq!(url_range(&line, 64), Some(59..65));
+    }
+
+    #[test]
+    fn is_url_char_rejects_delimiters_controls_and_whitespace() {
+        for c in ['a', '/', ':', '(', ')', '[', ']', '.', '字', '~', '\\'] {
+            assert!(is_url_char(c), "{c:?}");
+        }
+        for c in [
+            ' ', '\t', '\u{0}', '\u{7f}', '\u{9f}', '\u{a0}', '\u{3000}', '<', '>', '"', '{', '|', '}', '^', '⟨', '⟩',
+            '`', '\'',
+        ] {
+            assert!(!is_url_char(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn path_link_takes_frames_first_and_strips_unbalanced_parens() {
+        let line = chars("Update(.claude/SKILL.md) file(copy).txt");
+        assert_eq!(path_link(&line, 10), Some(PathLink { link: 7..23, path: 7..23, line: None }));
+        assert_eq!(path_link(&line, 3), None);
+        assert_eq!(path_link(&line, 30), Some(PathLink { link: 25..39, path: 25..39, line: None }));
+        assert_eq!(path_link(&line, 24), None);
+
+        let line = chars("a/b File \"c(d.py\", line 3 e/f");
+        assert_eq!(path_link(&line, 20), Some(PathLink { link: 12..25, path: 12..16, line: Some(3) }));
+        assert_eq!(path_link(&line, 5), None);
+        assert_eq!(path_link(&line, 1), None);
+        assert_eq!(path_link(&line, 27), None);
+    }
+
+    #[test]
+    fn python_frames_finds_every_frame() {
+        let line = chars("  File \"a/b.py\", line 12, in File \"c d.py\", line 7");
+        assert_eq!(
+            python_frames(&line),
+            [
+                PathLink { link: 2..24, path: 8..14, line: Some(12) },
+                PathLink { link: 29..50, path: 35..41, line: Some(7) },
+            ]
+        );
+
+        // An empty path, a missing number and an unclosed quote are no frames.
+        assert_eq!(python_frames(&chars("File \"\", line 3 File \"x\", line  File \"y")), []);
+        assert_eq!(python_frames(&chars("file \"x\", line 3")), []);
+        // A frame may start inside a failed one, and a number too large for a line is dropped.
+        assert_eq!(
+            python_frames(&chars("File \"File \"z\", line 99999999999")),
+            [PathLink { link: 6..32, path: 12..13, line: None }]
+        );
+    }
+
+    #[test]
+    fn plain_path_scans_the_word_under_the_point() {
+        let line = chars("at src/main.rs:10:5. a:b (x/y.rs) ....");
+        assert_eq!(plain_path(&line, 5), Some(3..19));
+        assert_eq!(plain_path(&line, 18), Some(3..19));
+        assert_eq!(plain_path(&line, 19), None);
+        assert_eq!(plain_path(&line, 2), None);
+        // `a:b` splits into `a` and `:b`.
+        assert_eq!(plain_path(&line, 21), Some(21..22));
+        assert_eq!(plain_path(&line, 23), Some(22..24));
+        assert_eq!(plain_path(&line, 25), None);
+        assert_eq!(plain_path(&line, 27), Some(26..32));
+        assert_eq!(plain_path(&line, 36), None);
+    }
+
+    #[test]
+    fn path_body_ends_gives_the_longest_end_per_start() {
+        assert_eq!(path_body_ends(&chars("ab.")), [2, 2, 0, 0, 0]);
+        // `:1` stops a path, `:x` does not, and the `x` cannot start the rest of a body.
+        assert_eq!(path_body_ends(&chars("a:1")), [1, 0, 3, 0, 0]);
+        assert_eq!(path_body_ends(&chars("a:xb")), [4, 4, 4, 4, 0, 0]);
+        assert_eq!(path_body_ends(&chars("(")), [0, 0, 0]);
+        assert_eq!(path_body_ends(&[]), [0, 0]);
+    }
+
+    #[test]
+    fn path_end_applies_first_char_rules_and_the_suffix() {
+        let end = |text: &str, start: usize| {
+            let word = chars(text);
+            path_end(&word, &path_body_ends(&word), start)
+        };
+        assert_eq!(end("src/a.rs:3:4:", 0), Some(12));
+        assert_eq!(end("a.rs(3,4).", 0), Some(9));
+        assert_eq!(end("x", 0), Some(1));
+        assert_eq!(end("x:7", 0), Some(3));
+        // An opening delimiter or box drawing char starts no path, punctuation only a longer one.
+        assert_eq!(end("(ab", 0), None);
+        assert_eq!(end("─ab", 0), None);
+        assert_eq!(end(".a", 0), Some(2));
+        assert_eq!(end(".", 0), None);
+        assert_eq!(end("a.", 1), None);
+    }
+
+    #[test]
+    fn position_suffix_len_reads_colon_and_paren_forms() {
+        let len = |text: &str| position_suffix_len(&chars(text));
+        assert_eq!(len(":12"), 3);
+        assert_eq!(len(":12:5:"), 5);
+        assert_eq!(len("::12:x"), 4);
+        assert_eq!(len("(12)"), 4);
+        assert_eq!(len(":(12,5)"), 7);
+        assert_eq!(len("(12:5)x"), 6);
+        for none in ["", ":", ":x", "(12", "(12,)", "()", "::(12)", "(1,2,3)", "x:1"] {
+            assert_eq!(len(none), 0, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn digits_counts_leading_ascii_digits() {
+        assert_eq!(digits(&chars("123a4")), 3);
+        assert_eq!(digits(&chars("a1")), 0);
+        assert_eq!(digits(&chars("١٢")), 0);
+        assert_eq!(digits(&[]), 0);
+    }
+
+    #[test]
+    fn first_unbalanced_open_paren_skips_balanced_pairs() {
+        let first = |text: &str| first_unbalanced_open_paren(&chars(text));
+        assert_eq!(first("Update(a/b.md"), Some(7));
+        assert_eq!(first("file(copy).txt"), None);
+        assert_eq!(first("a)b(c(d"), Some(4));
+        assert_eq!(first("plain"), None);
     }
 }

@@ -19,7 +19,6 @@ language.workspace = true
 log.workspace = true
 path.workspace = true
 project.workspace = true
-regex.workspace = true
 rustc-hash.workspace = true
 shlex.workspace = true
 task.workspace = true
