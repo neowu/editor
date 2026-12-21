@@ -78,8 +78,9 @@ any other. The revision says where the copy started, not what it tracks.
   the `regex-automata` dependency, `Boundary::None`), the macOS
   working-directory lookup (`foreground_process_path`; the editor has its own
   in `pty_info.rs`), `setup_env` and the terminfo probe, the viewport/point
-  helpers, unused C0 constants and colour helpers, debug assertions. An
-  upstream change that only touches these is skipped.
+  helpers, unused C0 constants and colour helpers, debug assertions, `OSC 22`
+  mouse pointer shape (`Handler::set_mouse_cursor_icon`, the `cursor-icon`
+  dependency). An upstream change that only touches these is skipped.
 - Moved, so module paths differ from upstream: `term::cell` is `grid::cell`,
   `selection` is `term::selection`, `Dimensions` is in `index`,
   `ClipboardType` is in `event`, `thread::spawn_named` is in `event_loop`,
