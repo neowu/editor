@@ -7,7 +7,7 @@ Snapshot: 21 Dec 2026, after `316ddd531` (loosened version requirements, lock
 updated). "Latest" is the newest stable release on crates.io and "Released" its
 publish date. "Repo" dates are the last commit on the default branch (GitHub
 API), used to tell "finished" from "abandoned". ⚠ = no release since
-21 Dec 2025. `Cargo.lock` has 347 packages; 78 are direct external
+21 Dec 2025. `Cargo.lock` has 346 packages; 77 are direct external
 dependencies (plus the `lint` git dependency).
 
 ## Changes since the 8 Dec snapshot
@@ -15,7 +15,8 @@ dependencies (plus the `lint` git dependency).
 - `vte` and `alacritty_terminal` are vendored into `crates/` (see
   `spec/upstream.md`), so they are no longer external. Their dependencies became
   direct: `arrayvec`, `memchr`, `polling`, `regex-automata`,
-  `rustix-openpty`, `signal-hook`, `unicode-width`.
+  `signal-hook`, `unicode-width` (`rustix-openpty` too, since replaced by
+  `libc::openpty`).
 - `inventory` is gone.
 - The three crates that were behind (fancy-regex, resvg/usvg, skrifa) are
   updated, and the lock picked up newer indexmap, libc, rustc-hash, serde,
@@ -98,7 +99,6 @@ only cost build time:
 | resvg | 0.51.0 | 2026-12-07 |
 | rustc-hash | 2.1.5 | 2026-12-15 |
 | rustix | 1.1.6 | 2026-10-27 |
-| rustix-openpty | 0.2.0 | 2025-03-06 ⚠ |
 | serde | 1.0.230 | 2026-12-08 |
 | serde_json | 1.0.157 | 2026-12-07 |
 | shlex | 2.0.1 | 2026-05-17 |
@@ -126,8 +126,8 @@ only cost build time:
 
 ## Stale (no release > 1 year): verdict
 
-All are kept. Only `rustix-openpty` has a quiet repo too, and it is a candidate
-to drop.
+All are kept. `rustix-openpty`, the only one with a quiet repo too, was dropped:
+`alacritty_terminal` now calls `libc::openpty` itself (`tty/unix.rs`).
 
 | Crate | Last release | Repo | Verdict |
 |---|---|---|---|
@@ -138,7 +138,6 @@ to drop.
 | slotmap | 2025-12-06 | 2026-09-04 | Keep. Feature-complete; only just past the one-year mark. |
 | nucleo-matcher | 2024-02-20 | 2026-06-22 | Keep. helix maintains it; matcher is done. Watch it. |
 | raw-window-handle | 2024-05-17 | 2026-04-05 | Keep. Interface crate, intentionally frozen at 0.6. |
-| rustix-openpty | 2025-03-06 | 2025-03-06 | Keep for now. Repo idle since its release. It is a thin `openpty` over `rustix::pty`; vendored `alacritty_terminal` calls it once (`tty/unix.rs`), so it can be replaced with `rustix::pty` directly if it ever blocks a rustix upgrade. |
 
 Notes:
 

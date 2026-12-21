@@ -8,6 +8,7 @@ use std::io::Error as IoError;
 use std::io::ErrorKind;
 use std::io::Read as _;
 use std::mem::MaybeUninit;
+use std::os::fd::FromRawFd as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::io::AsRawFd as _;
@@ -29,11 +30,6 @@ use log::error;
 use polling::Event;
 use polling::PollMode;
 use polling::Poller;
-use rustix_openpty::openpty;
-use rustix_openpty::rustix::termios;
-use rustix_openpty::rustix::termios::InputModes;
-use rustix_openpty::rustix::termios::OptionalActions;
-use rustix_openpty::rustix::termios::Winsize;
 use signal_hook::SigId;
 use signal_hook::consts as sigconsts;
 use signal_hook::low_level::pipe as signal_pipe;
@@ -205,6 +201,27 @@ impl SignalMask {
     }
 }
 
+/// Open a PTY pair `(master, slave)` of the given size, both close-on-exec.
+fn openpty(mut winsize: libc::winsize) -> Result<(OwnedFd, OwnedFd), IoError> {
+    let mut master: c_int = -1;
+    let mut slave: c_int = -1;
+    let res =
+        unsafe { libc::openpty(&raw mut master, &raw mut slave, ptr::null_mut(), ptr::null_mut(), &raw mut winsize) };
+    if res != 0 {
+        return Err(IoError::last_os_error());
+    }
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+
+    // `openpty` cannot set CLOEXEC itself, so there is a window where a concurrent spawn inherits the fds.
+    for fd in [&master, &slave] {
+        let flags = unsafe { fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+        if flags == -1 || unsafe { fcntl(fd.as_raw_fd(), libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
+            return Err(IoError::last_os_error());
+        }
+    }
+    Ok((master, slave))
+}
+
 /// Create a new TTY. The child inherits the spawning thread's signal mask, so
 /// `child_signal_mask` is swapped in on this thread for the spawn.
 pub fn new(
@@ -213,8 +230,7 @@ pub fn new(
     window_id: u64,
     child_signal_mask: Option<SignalMask>,
 ) -> Result<Pty, IoError> {
-    let pty = openpty(None, Some(&window_size.to_winsize()))?;
-    let (master, slave) = (pty.controller, pty.user);
+    let (master, slave) = openpty(window_size.to_winsize())?;
     let previous_mask = child_signal_mask.as_ref().map(SignalMask::set).transpose()?;
     let pty = from_fd(config, window_id, master, slave);
     if let Some(previous_mask) = previous_mask {
@@ -228,10 +244,14 @@ fn from_fd(config: &Options, window_id: u64, master: OwnedFd, slave: OwnedFd) ->
     let master_fd = master.as_raw_fd();
     let slave_fd = slave.as_raw_fd();
 
-    if let Ok(mut termios) = termios::tcgetattr(&master) {
+    let mut termios = MaybeUninit::<libc::termios>::uninit();
+    if unsafe { libc::tcgetattr(master_fd, termios.as_mut_ptr()) } == 0 {
         // Set character encoding to UTF-8.
-        termios.input_modes.set(InputModes::IUTF8, true);
-        let _ = termios::tcsetattr(&master, OptionalActions::Now, &termios);
+        let mut termios = unsafe { termios.assume_init() };
+        termios.c_iflag |= libc::IUTF8;
+        unsafe {
+            libc::tcsetattr(master_fd, libc::TCSANOW, &raw const termios);
+        }
     }
 
     let user = ShellUser::from_env()?;
@@ -414,20 +434,20 @@ impl OnResize for Pty {
     }
 }
 
-/// Types that can produce a `Winsize`.
+/// Types that can produce a `winsize`.
 trait ToWinsize {
-    /// Get a `Winsize`.
-    fn to_winsize(self) -> Winsize;
+    /// Get a `winsize`.
+    fn to_winsize(self) -> libc::winsize;
 }
 
 impl ToWinsize for WindowSize {
-    fn to_winsize(self) -> Winsize {
+    fn to_winsize(self) -> libc::winsize {
         let ws_row = self.num_lines as libc::c_ushort;
         let ws_col = self.num_cols as libc::c_ushort;
 
         let ws_xpixel = ws_col * self.cell_width as libc::c_ushort;
         let ws_ypixel = ws_row * self.cell_height as libc::c_ushort;
-        Winsize { ws_row, ws_col, ws_xpixel, ws_ypixel }
+        libc::winsize { ws_row, ws_col, ws_xpixel, ws_ypixel }
     }
 }
 
@@ -456,6 +476,23 @@ mod tests {
 
         assert!(is_blocked(&original.set().unwrap()));
         assert!(!is_blocked(&SignalMask::current().unwrap()));
+    }
+
+    #[test]
+    fn openpty_returns_a_sized_close_on_exec_pair() {
+        let window_size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+        let (master, slave) = openpty(window_size.to_winsize()).unwrap();
+
+        for fd in [&master, &slave] {
+            let flags = unsafe { fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+        }
+        assert_eq!(unsafe { libc::isatty(slave.as_raw_fd()) }, 1);
+
+        let mut winsize = MaybeUninit::<libc::winsize>::uninit();
+        assert_eq!(unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCGWINSZ, winsize.as_mut_ptr()) }, 0);
+        let winsize = unsafe { winsize.assume_init() };
+        assert_eq!((winsize.ws_row, winsize.ws_col, winsize.ws_xpixel, winsize.ws_ypixel), (24, 80, 640, 384));
     }
 
     #[test]

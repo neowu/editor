@@ -61,7 +61,6 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "polling",
- "rustix-openpty",
  "serde",
  "signal-hook",
  "unicode-width",
@@ -2594,17 +2593,6 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rustix-openpty"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1de16c7c59892b870a6336f185dc10943517f1327447096bbb7bb32cd85e2393"
-dependencies = [
- "errno",
- "libc",
- "rustix",
 ]
 
 [[package]]

@@ -98,6 +98,8 @@ any other. The revision says where the copy started, not what it tracks.
   besides the start of a synchronized update, and the event loop sends
   `Wakeup` only then. Upstream compares `sync_bytes_count` (removed) with the
   bytes read, which redraws an unchanged grid when a read opens an update.
+  `tty::unix` opens the PTY with `libc::openpty` and sets `CLOEXEC` and
+  `IUTF8` through libc, where upstream uses the `rustix-openpty` crate.
 - Upstream's ref tests live in `test/alacritty_terminal_test`.
 
 ## Subsystems

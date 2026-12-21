@@ -15,7 +15,6 @@ log.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 polling = "3"
-rustix-openpty = "0"
 serde = { workspace = true, features = ["derive"] }
 signal-hook = "0"
 unicode-width = "0"
