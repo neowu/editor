@@ -90,6 +90,34 @@ per workload on `0b93429fd`: tfapply 1.90 then, 1.95 now on the same commit;
 htop 3.24 / 3.59; vimscroll 1.74 / 2.11; vimpage 2.51 / 2.62; spinner
 2.05 / 2.01; dense 35.7 / 38.1.
 
+## Empty glyphs and stored metrics
+
+After `1b7a8ee07`: a glyph without ink keeps empty raster bounds (no sprite
+for a space), and font metrics are measured once per font instead of per
+font run on every layout miss. Both changes together, not measured apart.
+M instructions per frame, two runs of the new build against three of the
+old one:
+
+| Workload | Before | After | |
+|---|---|---|---|
+| htop | 18.0-18.6 | 17.0-17.4 | -5% |
+| vimpage-nosync | 15.0-15.1 | 14.3-14.4 | -5% |
+| tfapply | 12.4-12.6 | 12.1 | -3% |
+| vimscroll | 10.4-10.5 | 10.2 | -2% |
+| spinner | 9.9 | 9.8 | noise |
+| dense | 178-181 | 178-179 | noise |
+| idle | 3.0-3.1 | 3.1 | same |
+
+- Mean draw moved the same way (htop 3.3-3.4 to 3.2 ms, vimpage-nosync
+  2.9-3.15 to 2.8 ms) but inside its 5% noise elsewhere.
+- `dense` has no spaces and almost no layout misses, so it does not move.
+- Not comparable in these runs: `vimpage` (synchronized) drew 129-171 frames
+  for 90 updates in both builds, against 92 in the baseline above, so its
+  per-frame numbers are diluted by a varying number of extra frames. One old
+  run of `tfapply` drew 75 frames instead of about 120 and `htop` 49
+  instead of about 33. The frame count per update is not stable; not looked
+  into.
+
 ## Where a frame goes
 
 `sample` on the main thread of `0b93429fd`, share of `Window::draw`, from
@@ -116,15 +144,8 @@ pty reader spent 37% of its time waiting for bytes.
 Ordered by what to try first. `memo/code_review.md` argues the first two
 and the order of the rest.
 
-1. **Empty glyph bounds.** The macOS raster path pads every glyph by a
-   pixel, so a space's empty bounds become 2x2 and pass GPUI's empty-glyph
-   check: every space is a sprite. Whole-line runs keep their spaces, and
-   `paint_line` is 17-33% of a frame. Small change; check that a space's
-   bounds really are empty in the terminal font.
-2. **Font metrics per `FontId`.** On a layout cache miss `layout_line` calls
-   `font::metrics` per font run, which measures `m`, `0`, bounds and
-   underline; layout needs ascent, descent and units per em. Helps every
-   cache miss, editor included.
+1. **Empty glyph bounds.** Done, see "Empty glyphs and stored metrics".
+2. **Font metrics per `FontId`.** Done, same section.
 3. **`dense` paint.** 6.7 ms for one run per cell: one `shape_line` call,
    one `SharedString` and one background rect each. It is the only workload
    at the budget. Not profiled since the fix.
