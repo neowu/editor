@@ -19,4 +19,4 @@
 - add annotation pane, to collect multiple code feedback?
 
 # terminal
-- support OSC 7501 (the Program Status Protocol)
+- support OSC 7501 (the Program Status Protocol), with os notification when inactive, and not show red dot for cmr

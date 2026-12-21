@@ -61,6 +61,31 @@ repository's crates. gpui changes are ported under the same rules as the rest.
 - Skip packaging there too: crates.io metadata and renames, release notes,
   docs, website, CI and agent skills.
 
+## Vendored crates
+
+Copied in once and owned from then on; an upstream fix is ported by intent like
+any other. The revision says where the copy started, not what it tracks.
+
+- `crates/alacritty_terminal`: `alacritty/alacritty` at `3eb15387a`
+  (2026-12-11, 0.26.1-dev), the `alacritty_terminal` directory. Apache-2.0.
+- `crates/vte`: `alacritty/vte` 0.15.0 (`3b3da71c3`). Apache-2.0 OR MIT. Later
+  upstream fixes are not in it, e.g. `80d9877` (partial UTF-8).
+- Removed on import: Windows, Linux, BSD and wasm code, `no_std` and the
+  fixed-size OSC buffer, the `serde`/`std`/`ansi` feature gates (always on),
+  and ref-test recording in the event loop.
+- Removed as unused by the editor: vi mode (`vi_mode.rs`, the vi cursor and
+  `TermMode::VI`), damage tracking, `RegexSearch` `search_next`, the macOS
+  working-directory lookup (`foreground_process_path`; the editor has its own
+  in `pty_info.rs`), `setup_env` and the terminfo probe, the viewport/point
+  helpers, unused C0 constants and colour helpers, debug assertions. An
+  upstream change that only touches these is skipped.
+- Moved, so module paths differ from upstream: `term::cell` is `grid::cell`,
+  `selection` is `term::selection`, `Dimensions` is in `index`,
+  `ClipboardType` is in `event`, `thread::spawn_named` is in `event_loop`,
+  and `mod.rs` files are `<module>.rs`. `alacritty_terminal` no longer
+  re-exports `vte`; users depend on `vte` directly.
+- Upstream's ref tests live in `test/alacritty_terminal_test`.
+
 ## Subsystems
 
 Skip upstream changes that only touch areas the fork removed. The current

@@ -51,27 +51,31 @@ dependencies = [
 
 [[package]]
 name = "alacritty_terminal"
-version = "0.26.1-dev"
-source = "git+https://github.com/alacritty/alacritty?rev=aa5d942f46c40184a3f214830ff5f7989f4733a1#aa5d942f46c40184a3f214830ff5f7989f4733a1"
+version = "0.1.0"
 dependencies = [
  "arrayvec",
- "base64 0.22.1",
+ "base64",
  "bitflags",
- "home",
  "libc",
  "log",
- "miow",
- "parking_lot 0.12.5",
- "piper",
+ "parking_lot",
  "polling",
  "regex-automata",
- "rustix",
  "rustix-openpty",
  "serde",
  "signal-hook",
  "unicode-width",
  "vte",
- "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "alacritty_terminal_test"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "serde",
+ "serde_json",
+ "vte",
 ]
 
 [[package]]
@@ -196,22 +200,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "atomic-waker"
-version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
-
-[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
-
-[[package]]
-name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "base64"
@@ -588,7 +580,7 @@ dependencies = [
  "actions",
  "aho-corasick",
  "async_macos",
- "base64 0.23.1",
+ "base64",
  "buffer_diff",
  "clock",
  "convert_case",
@@ -609,7 +601,7 @@ dependencies = [
  "markdown",
  "multi_buffer",
  "ordered-float",
- "parking_lot 0.13.0",
+ "parking_lot",
  "path",
  "percent-encoding",
  "project",
@@ -923,7 +915,7 @@ dependencies = [
  "libc",
  "log",
  "objc2-core-foundation",
- "parking_lot 0.13.0",
+ "parking_lot",
  "path",
  "rope",
  "rustc-hash",
@@ -1197,7 +1189,7 @@ dependencies = [
  "log",
  "lru",
  "lyon",
- "parking_lot 0.13.0",
+ "parking_lot",
  "raw-window-handle",
  "refineable",
  "regex",
@@ -1238,7 +1230,7 @@ dependencies = [
  "objc2-io-surface",
  "objc2-metal",
  "objc2-quartz-core",
- "parking_lot 0.13.0",
+ "parking_lot",
  "raw-window-handle",
  "rustc-hash",
  "smallvec",
@@ -1322,15 +1314,6 @@ name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
-
-[[package]]
-name = "home"
-version = "0.5.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d"
-dependencies = [
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "icons"
@@ -1573,7 +1556,7 @@ dependencies = [
  "lexer",
  "lsp",
  "lsp_types",
- "parking_lot 0.13.0",
+ "parking_lot",
  "path",
  "regex",
  "rope",
@@ -1665,7 +1648,7 @@ dependencies = [
  "log",
  "lsp",
  "lsp_types",
- "parking_lot 0.13.0",
+ "parking_lot",
  "path",
  "project",
  "regex",
@@ -1742,15 +1725,6 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock_api"
-version = "0.4.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
-dependencies = [
- "scopeguard",
-]
-
-[[package]]
-name = "lock_api"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
@@ -1784,7 +1758,7 @@ dependencies = [
  "gpui",
  "log",
  "lsp_types",
- "parking_lot 0.13.0",
+ "parking_lot",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -1936,15 +1910,6 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
-]
-
-[[package]]
-name = "miow"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "536bfad37a309d62069485248eeaba1e8d9853aaf951caaeaed0585a95346f08"
-dependencies = [
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2226,35 +2191,12 @@ checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
 name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
-dependencies = [
- "lock_api 0.4.14",
- "parking_lot_core 0.9.12",
-]
-
-[[package]]
-name = "parking_lot"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
 dependencies = [
- "lock_api 0.5.0",
- "parking_lot_core 0.10.0",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall 0.5.18",
- "smallvec",
- "windows-link 0.2.1",
+ "lock_api",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -2264,7 +2206,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
 dependencies = [
  "libc",
- "redox_syscall 0.9.5",
+ "redox_syscall",
  "smallvec",
  "windows-link 0.2.1",
 ]
@@ -2329,17 +2271,6 @@ name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
-
-[[package]]
-name = "piper"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c835479a4443ded371d6c535cbfd8d31ad92c5d23ae9770a61bc155e4992a3c1"
-dependencies = [
- "atomic-waker",
- "fastrand",
- "futures-io",
-]
 
 [[package]]
 name = "png"
@@ -2427,7 +2358,7 @@ dependencies = [
  "log",
  "lsp",
  "lsp_types",
- "parking_lot 0.13.0",
+ "parking_lot",
  "path",
  "regex",
  "rope",
@@ -2557,15 +2488,6 @@ dependencies = [
  "ui",
  "util",
  "workspace",
-]
-
-[[package]]
-name = "redox_syscall"
-version = "0.5.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags",
 ]
 
 [[package]]
@@ -3061,7 +2983,7 @@ dependencies = [
  "gpui",
  "libc",
  "log",
- "parking_lot 0.13.0",
+ "parking_lot",
  "percent-encoding",
  "regex",
  "rustc-hash",
@@ -3106,6 +3028,7 @@ dependencies = [
  "terminal",
  "theme",
  "ui",
+ "vte",
  "workspace",
  "worktree",
 ]
@@ -3117,7 +3040,7 @@ dependencies = [
  "clock",
  "exception",
  "log",
- "parking_lot 0.13.0",
+ "parking_lot",
  "regex",
  "rope",
  "rustc-hash",
@@ -3408,7 +3331,7 @@ version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "data-url",
  "filtra_types",
  "fontdb",
@@ -3474,11 +3397,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vte"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
+version = "0.1.0"
 dependencies = [
- "arrayvec",
  "bitflags",
  "cursor-icon",
  "log",
@@ -3534,7 +3454,7 @@ dependencies = [
 name = "watch"
 version = "0.1.0"
 dependencies = [
- "parking_lot 0.13.0",
+ "parking_lot",
 ]
 
 [[package]]
@@ -3683,15 +3603,6 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
-dependencies = [
- "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -3709,22 +3620,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "windows-targets"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
-dependencies = [
- "windows_aarch64_gnullvm",
- "windows_aarch64_msvc",
- "windows_i686_gnu",
- "windows_i686_gnullvm",
- "windows_i686_msvc",
- "windows_x86_64_gnu",
- "windows_x86_64_gnullvm",
- "windows_x86_64_msvc",
-]
-
-[[package]]
 name = "windows-threading"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3732,54 +3627,6 @@ checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link 0.2.1",
 ]
-
-[[package]]
-name = "windows_aarch64_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
-
-[[package]]
-name = "windows_aarch64_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
-
-[[package]]
-name = "windows_i686_gnu"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b"
-
-[[package]]
-name = "windows_i686_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
-
-[[package]]
-name = "windows_i686_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
-
-[[package]]
-name = "windows_x86_64_gnu"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
-
-[[package]]
-name = "windows_x86_64_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
-
-[[package]]
-name = "windows_x86_64_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winnow"
@@ -3810,7 +3657,7 @@ dependencies = [
  "language",
  "log",
  "markdown",
- "parking_lot 0.13.0",
+ "parking_lot",
  "path",
  "project",
  "refineable",
@@ -3844,7 +3691,7 @@ dependencies = [
  "gpui",
  "language",
  "log",
- "parking_lot 0.13.0",
+ "parking_lot",
  "path",
  "rope",
  "rustc-hash",

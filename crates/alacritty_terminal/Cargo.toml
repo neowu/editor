@@ -1,0 +1,27 @@
+[package]
+name = "alacritty_terminal"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+description = "Terminal emulation, vendored from alacritty/alacritty 3eb15387a"
+
+[lib]
+doctest = false
+
+[dependencies]
+arrayvec = { version = "0.7.2", features = ["serde"] }
+base64.workspace = true
+bitflags = { workspace = true, features = ["serde"] }
+libc.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+polling = "3.8.0"
+regex-automata = "0.4.3"
+rustix-openpty = "0.2.0"
+serde = { workspace = true, features = ["derive"] }
+signal-hook = "0.4.3"
+unicode-width = "0.2.0"
+vte.workspace = true
+
+[lints]
+workspace = true

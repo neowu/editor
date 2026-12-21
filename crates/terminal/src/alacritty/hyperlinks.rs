@@ -5,12 +5,12 @@ use std::time::Instant;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions as _;
+use alacritty_terminal::grid::cell::Flags;
 use alacritty_terminal::index::Boundary;
 use alacritty_terminal::index::Column;
+use alacritty_terminal::index::Dimensions as _;
 use alacritty_terminal::index::Direction as AlacDirection;
 use alacritty_terminal::index::Point as AlacPoint;
-use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::Match;
 use alacritty_terminal::term::search::RegexIter;
 use alacritty_terminal::term::search::RegexSearch;

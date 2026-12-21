@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use alacritty_terminal::grid::Dimensions as _;
+use alacritty_terminal::index::Dimensions as _;
 use async_channel::Receiver;
 use async_channel::Sender;
 use async_macos::yield_now;
@@ -72,8 +72,11 @@ use shell::Shell;
 use task::SpawnInTerminal;
 use theme::Theme;
 use util::truncate_and_trailoff;
+use vte::ansi::Color;
 use vte::ansi::Handler;
+use vte::ansi::NamedColor;
 use vte::ansi::Processor;
+use vte::ansi::Rgb;
 use vte::ansi::StdSyncHandler;
 
 use crate::alacritty::AlacrittyCell;
@@ -116,10 +119,6 @@ mod alacritty;
 mod mappings;
 mod process;
 mod pty_info;
-
-pub use vte::ansi::Color;
-pub use vte::ansi::NamedColor;
-pub use vte::ansi::Rgb;
 
 /// Set by headless hosts (e.g. the eval CLI) where PTY allocation fails with `ENOTTY`;
 /// terminals then run their command as a plain subprocess with piped output.

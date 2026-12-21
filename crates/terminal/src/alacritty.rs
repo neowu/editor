@@ -15,36 +15,36 @@ use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::event_loop::EventLoop;
 use alacritty_terminal::event_loop::Msg;
 use alacritty_terminal::event_loop::Notifier;
-use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::grid::Grid;
 use alacritty_terminal::grid::Scroll as AlacScroll;
+use alacritty_terminal::grid::cell::Cell as AlacCell;
+use alacritty_terminal::grid::cell::Flags;
+use alacritty_terminal::grid::cell::Hyperlink as AlacHyperlink;
 use alacritty_terminal::index::Boundary;
 use alacritty_terminal::index::Column;
+use alacritty_terminal::index::Dimensions;
 use alacritty_terminal::index::Direction as AlacDirection;
 use alacritty_terminal::index::Line;
 use alacritty_terminal::index::Point as AlacPoint;
-use alacritty_terminal::selection::Selection as AlacSelection;
-use alacritty_terminal::selection::SelectionRange as AlacSelectionRange;
-use alacritty_terminal::selection::SelectionType as AlacSelectionType;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::Config;
 use alacritty_terminal::term::RenderableCursor;
 use alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::TermMode;
-use alacritty_terminal::term::cell::Cell as AlacCell;
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::cell::Hyperlink as AlacHyperlink;
 use alacritty_terminal::term::search::Match;
 use alacritty_terminal::term::search::RegexIter;
 use alacritty_terminal::term::search::RegexSearch;
+use alacritty_terminal::term::selection::Selection as AlacSelection;
+use alacritty_terminal::term::selection::SelectionRange as AlacSelectionRange;
+use alacritty_terminal::term::selection::SelectionType as AlacSelectionType;
 use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::ClearMode;
-use alacritty_terminal::vte::ansi::CursorShape as AlacCursorShape;
-use alacritty_terminal::vte::ansi::CursorStyle as AlacCursorStyle;
 use exception::Exception;
 use exception::exception;
 use futures::channel::mpsc::UnboundedSender;
+use vte::ansi::ClearMode;
+use vte::ansi::CursorShape as AlacCursorShape;
+use vte::ansi::CursorStyle as AlacCursorStyle;
 use vte::ansi::Handler as _;
 
 use crate::Cell;
@@ -221,7 +221,7 @@ pub(super) fn spawn_event_loop(
     pty: AlacrittyPty,
     drain_on_exit: bool,
 ) -> Result<PtySender, Exception> {
-    let event_loop = EventLoop::new(term, ZedListener { sender: events_tx, generation: 0 }, pty, drain_on_exit, false)
+    let event_loop = EventLoop::new(term, ZedListener { sender: events_tx, generation: 0 }, pty, drain_on_exit)
         .map_err(|error| exception!(source = error, "failed to create event loop"))?;
     let pty_tx = event_loop.channel();
     let _io_thread = event_loop.spawn();
@@ -230,10 +230,10 @@ pub(super) fn spawn_event_loop(
 }
 
 pub(super) fn resize(term: &mut AlacrittyTerm, bounds: TerminalBounds) {
-    term.resize(bounds);
+    term.resize(&bounds);
 }
 
-pub(super) fn display_offset(term: &AlacrittyTerm) -> usize {
+pub(super) const fn display_offset(term: &AlacrittyTerm) -> usize {
     term.grid().display_offset()
 }
 
@@ -245,7 +245,7 @@ pub(super) fn set_selection(term: &mut AlacrittyTerm, selection: Option<&Selecti
     term.selection = selection.map(Selection::to_alacritty);
 }
 
-pub(super) fn update_selection(term: &mut AlacrittyTerm, point: Point, side: SelectionSide) -> bool {
+pub(super) const fn update_selection(term: &mut AlacrittyTerm, point: Point, side: SelectionSide) -> bool {
     let Some(mut selection) = term.selection.take() else {
         return false;
     };
@@ -520,7 +520,7 @@ const fn terminal_cursor_shape_from_alacritty(shape: AlacCursorShape) -> CursorS
 }
 
 impl Point {
-    fn to_alacritty(self) -> AlacPoint {
+    const fn to_alacritty(self) -> AlacPoint {
         AlacPoint::new(Line(self.line), Column(self.column))
     }
 }

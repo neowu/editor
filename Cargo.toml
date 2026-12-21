@@ -10,6 +10,7 @@ edition = "2024"
 [workspace.dependencies]
 actions = { path = "crates/actions" }
 activity_indicator = { path = "crates/activity_indicator" }
+alacritty_terminal = { path = "crates/alacritty_terminal" }
 app_paths = { path = "crates/app_paths" }
 async_macos = { path = "crates/async_macos" }
 buffer_diff = { path = "crates/buffer_diff" }
@@ -68,6 +69,7 @@ title_bar = { path = "crates/title_bar" }
 trash = { path = "crates/trash" }
 ui = { path = "crates/ui" }
 util = { path = "crates/util" }
+vte = { path = "crates/vte" }
 watch = { path = "crates/watch" }
 workspace = { path = "crates/workspace" }
 worktree = { path = "crates/worktree" }
@@ -76,6 +78,7 @@ aho-corasick = "1.1"
 async-channel = { version = "2.5", default-features = false }
 async-task = "4.8"
 async-trait = "0.1"
+base64 = "0.23"
 bitflags = "2.6.0"
 clap = { version = "4.4", features = ["derive", "wrap_help"] }
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }

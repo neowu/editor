@@ -44,6 +44,11 @@ Clippy flags debug assertions. Reserve runtime assertions for invariants that mu
   Every bundled grammar must have a test file and at least one case, and every
   language in `crates/languages/config` but the plain ones a bundled grammar
   (`tests/coverage.rs` checks both).
+- `test/alacritty_terminal_test` holds upstream alacritty's ref tests: each
+  `assets/ref/<name>/` has a recorded byte stream, the terminal size and the
+  expected grid as JSON. The test replays the recording through
+  `vte` into a `Term` and compares grids. They guard the vendored
+  `alacritty_terminal` and `vte` while those are trimmed and optimised.
 - `test/action_test` reads the source instead of running anything: it lists
   the actions declared in `crates/actions` and scans the other crates for
   each one. An action taken as `_: &Action` (or named as `::<Action>`) counts
