@@ -91,6 +91,10 @@ any other. The revision says where the copy started, not what it tracks.
   marks (`Handler::prompt_mark`, `Event::PromptMark`), and `OSC 7501` program
   status (`vte::program_status`, `Handler::program_status`,
   `Handler::program_status_query`, `Event::ProgramStatus`).
+- Changed: `Processor::advance` returns whether the handler received anything
+  besides the start of a synchronized update, and the event loop sends
+  `Wakeup` only then. Upstream compares `sync_bytes_count` (removed) with the
+  bytes read, which redraws an unchanged grid when a read opens an update.
 - Upstream's ref tests live in `test/alacritty_terminal_test`.
 
 ## Subsystems

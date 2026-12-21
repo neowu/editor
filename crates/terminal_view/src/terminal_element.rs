@@ -3,7 +3,6 @@ use std::iter;
 use std::mem;
 use std::ops;
 use std::slice;
-use std::time::Instant;
 
 use alacritty_terminal::grid::Indexed;
 use alacritty_terminal::grid::cell::Cell;
@@ -140,9 +139,7 @@ struct BatchedTextRun {
 
 impl BatchedTextRun {
     fn new_from_char(start_point: LayoutPoint, c: char, style: TextRun, font_size: AbsoluteLength) -> Self {
-        let mut text = String::with_capacity(100); // Pre-allocate for typical line length
-        text.push(c);
-        BatchedTextRun { start_point, text, cell_count: 1, style, font_size }
+        BatchedTextRun { start_point, text: String::from(c), cell_count: 1, style, font_size }
     }
 
     fn can_append(&self, other_style: &TextRun) -> bool {
@@ -280,33 +277,6 @@ impl BackgroundRegion {
     const fn with_extents(start_line: i32, start_col: i32, end_line: i32, end_col: i32, color: Hsla) -> Self {
         BackgroundRegion { start_line, start_col, end_line, end_col, color }
     }
-
-    /// Check if this region can be merged with another region.
-    fn can_merge_with(&self, other: &BackgroundRegion) -> bool {
-        if self.color != other.color {
-            return false;
-        }
-
-        // Check if regions are adjacent horizontally
-        if self.start_line == other.start_line && self.end_line == other.end_line {
-            return self.end_col + 1 == other.start_col || other.end_col + 1 == self.start_col;
-        }
-
-        // Check if regions are adjacent vertically with same column span
-        if self.start_col == other.start_col && self.end_col == other.end_col {
-            return self.end_line + 1 == other.start_line || other.end_line + 1 == self.start_line;
-        }
-
-        false
-    }
-
-    /// Merge this region with another region.
-    fn merge_with(&mut self, other: &BackgroundRegion) {
-        self.start_line = self.start_line.min(other.start_line);
-        self.start_col = self.start_col.min(other.start_col);
-        self.end_line = self.end_line.max(other.end_line);
-        self.end_col = self.end_col.max(other.end_col);
-    }
 }
 
 trait TerminalLayoutCell {
@@ -334,32 +304,21 @@ impl TerminalLayoutCell for &Indexed<Cell> {
     }
 }
 
-/// Merge grid regions to minimize the number of rectangles.
-fn merge_background_regions(regions: Vec<BackgroundRegion>) -> Vec<BackgroundRegion> {
-    if regions.is_empty() {
-        return regions;
-    }
+/// Joins each region to the one right above it with the same columns and colour.
+/// One pass: a map holds the lowest region seen so far for each (columns, colour).
+fn merge_regions_vertically(regions: Vec<BackgroundRegion>) -> Vec<BackgroundRegion> {
+    let mut merged: Vec<BackgroundRegion> = Vec::with_capacity(regions.len());
+    let mut open: FxHashMap<(i32, i32, Hsla), usize> = FxHashMap::default();
 
-    let mut merged = regions;
-    let mut changed = true;
-
-    // Keep merging until no more merges are possible
-    while changed {
-        changed = false;
-        let mut i = 0;
-
-        while i < merged.len() {
-            let mut j = i + 1;
-            while j < merged.len() {
-                if merged[i].can_merge_with(&merged[j]) {
-                    let other = merged.remove(j);
-                    merged[i].merge_with(&other);
-                    changed = true;
-                } else {
-                    j += 1;
-                }
-            }
-            i += 1;
+    for region in regions {
+        let key = (region.start_col, region.end_col, region.color);
+        if let Some(&index) = open.get(&key)
+            && merged[index].end_line + 1 == region.start_line
+        {
+            merged[index].end_line = region.end_line;
+        } else {
+            open.insert(key, merged.len());
+            merged.push(region);
         }
     }
 
@@ -413,7 +372,6 @@ impl TerminalElement {
         minimum_contrast: f32,
         spotlight: Option<&SearchSpotlight>,
     ) -> (Vec<LayoutRect>, Vec<BatchedTextRun>, Vec<BlockElementLayoutRect>) {
-        let start_time = Instant::now();
         let theme = theme::theme();
         // A grid repeats few color pairs, and each contrast check costs several `powf` calls
         // (dozens when the color needs adjusting).
@@ -426,7 +384,6 @@ impl TerminalElement {
 
         let mut batched_runs = Vec::with_capacity(estimated_runs);
         let mut block_element_regions = Vec::new();
-        let mut cell_count = 0;
 
         // Collect background regions for efficient merging
         let mut background_regions: Vec<BackgroundRegion> = Vec::with_capacity(estimated_regions);
@@ -507,7 +464,6 @@ impl TerminalElement {
                     continue;
                 }
 
-                cell_count += 1;
                 let mut cell_style = TerminalElement::cell_style(
                     point,
                     cell,
@@ -573,39 +529,19 @@ impl TerminalElement {
             batched_runs.push(batch);
         }
 
-        // Second pass: merge background regions and convert to layout rects
-        let region_count = background_regions.len();
-        let merged_regions = merge_background_regions(background_regions);
-        let mut rects = Vec::with_capacity(merged_regions.len() * 2); // Estimate 2 rects per merged region
-
-        // Convert merged regions to layout rects
-        // Since LayoutRect only supports single-line rectangles, we need to split multi-line regions
-        for region in merged_regions {
-            for line in region.start_line..=region.end_line {
-                rects.push(LayoutRect::new(
-                    LayoutPoint::new(line, region.start_col),
+        // `LayoutRect` is one line high and each region already spans its run of cells.
+        let rects: Vec<_> = background_regions
+            .into_iter()
+            .map(|region| {
+                LayoutRect::new(
+                    LayoutPoint::new(region.start_line, region.start_col),
                     (region.end_col - region.start_col + 1) as usize,
                     region.color,
-                ));
-            }
-        }
+                )
+            })
+            .collect();
 
-        let block_element_region_count = block_element_regions.len();
         let block_element_rects = Self::block_element_regions_to_rects(block_element_regions);
-        let layout_time = start_time.elapsed();
-
-        log::debug!(
-            "Terminal layout_grid: {} cells processed, \
-            {} batched runs created, {} block element rects (from {} regions), {} rects (from {} merged regions), \
-            layout took {:?}",
-            cell_count,
-            batched_runs.len(),
-            block_element_rects.len(),
-            block_element_region_count,
-            rects.len(),
-            region_count,
-            layout_time
-        );
 
         (rects, batched_runs, block_element_rects)
     }
@@ -765,8 +701,7 @@ impl TerminalElement {
         let end_line = start_line + num_of_lines - 1;
         let end_col = start_col + num_of_columns - 1;
 
-        // Extend the previous region when possible (e.g. runs of `█` in a QR
-        // code) to keep the quadratic merge pass over a small input.
+        // Extend the previous region along its row (e.g. runs of `█` in a QR code).
         if let Some(last_region) = regions.last_mut()
             && last_region.color == color
             && last_region.start_line == start_line
@@ -781,7 +716,7 @@ impl TerminalElement {
     }
 
     fn block_element_regions_to_rects(regions: Vec<BackgroundRegion>) -> Vec<BlockElementLayoutRect> {
-        merge_background_regions(regions)
+        merge_regions_vertically(regions)
             .into_iter()
             .map(|region| {
                 BlockElementLayoutRect::new(
@@ -1294,7 +1229,6 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let paint_start = Instant::now();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let origin = layout.dimensions.bounds.origin;
             let scale_factor = window.scale_factor();
@@ -1365,14 +1299,12 @@ impl Element for TerminalElement {
                 }
 
                 // Paint batched text runs instead of individual cells
-                let text_paint_start = Instant::now();
                 for batch in &layout.batched_text_runs {
                     batch.paint(origin, &layout.dimensions, window, cx);
                 }
                 for block_element_rect in &layout.block_element_rects {
                     block_element_rect.paint(origin, &layout.dimensions, window);
                 }
-                let text_paint_time = text_paint_start.elapsed();
 
                 if let Some(text_to_mark) = &marked_text_cloned
                     && !text_to_mark.is_empty()
@@ -1423,15 +1355,6 @@ impl Element for TerminalElement {
                 if let Some(mut element) = hyperlink_tooltip {
                     element.paint(window, cx);
                 }
-
-                log::debug!(
-                    "Terminal paint: {} text runs, {} rects, \
-                        text paint took {:?}, total paint took {total_paint_time:?}",
-                    layout.batched_text_runs.len(),
-                    layout.rects.len(),
-                    text_paint_time,
-                    total_paint_time = paint_start.elapsed()
-                );
             });
         });
     }
@@ -1780,6 +1703,85 @@ mod tests {
         assert!(
             !run(TextRun { background_color: Some(hsla(0., 1., 0.5, 1.)), ..TextRun::default() }).can_bridge_blanks()
         );
+    }
+
+    #[test]
+    fn layout_grid_emits_one_background_rect_per_same_coloured_run() {
+        let red = Color::Named(NamedColor::Red);
+        let blue = Color::Named(NamedColor::Blue);
+        let default = Color::Named(NamedColor::Background);
+        let lines = [[red, red, blue, default, red], [red, red, blue, default, red]];
+        let cells = lines.iter().enumerate().flat_map(|(line, backgrounds)| {
+            backgrounds.iter().enumerate().map(move |(column, bg)| {
+                let mut cell = Cell::default();
+                cell.bg = *bg;
+                Indexed { point: Point::new(Line((line as u32).cast_signed()), Column(column)), cell }
+            })
+        });
+        let (rects, _, _) = TerminalElement::layout_grid(cells, 3, &TextStyle::default(), None, 0.0, None);
+        let spans: Vec<_> = rects.iter().map(|rect| (rect.point.line, rect.point.column, rect.num_of_cells)).collect();
+        assert_eq!(spans, [(3, 0, 2), (3, 2, 1), (3, 4, 1), (4, 0, 2), (4, 2, 1), (4, 4, 1)]);
+        assert_eq!(rects[0].color, rects[3].color);
+        assert_ne!(rects[0].color, rects[1].color);
+    }
+
+    #[test]
+    fn merge_regions_vertically_joins_stacked_regions_of_one_colour() {
+        let red = hsla(0., 1., 0.5, 1.);
+        let blue = hsla(0.6, 1., 0.5, 1.);
+        let region = BackgroundRegion::with_extents;
+        let merged = merge_regions_vertically(vec![
+            region(0, 0, 11, 7, red),
+            region(0, 8, 11, 15, blue),
+            region(12, 0, 23, 7, red),
+            // Same columns as the blue region above, other colour.
+            region(12, 8, 23, 15, red),
+            region(24, 0, 35, 7, red),
+            // Same columns and colour as the first, but a gap above.
+            region(48, 0, 59, 7, red),
+            region(60, 0, 71, 7, red),
+        ]);
+        let extents: Vec<_> = merged
+            .iter()
+            .map(|region| (region.start_line, region.start_col, region.end_line, region.end_col, region.color))
+            .collect();
+        assert_eq!(extents, [(0, 0, 35, 7, red), (0, 8, 11, 15, blue), (12, 8, 23, 15, red), (48, 0, 71, 7, red)]);
+        assert!(merge_regions_vertically(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn block_element_rects_span_rows_and_stay_apart_per_colour() {
+        let color = hsla(0., 1., 0.5, 1.);
+        let mut regions = Vec::new();
+        for line in 0..3 {
+            for column in 0..4 {
+                assert!(TerminalElement::collect_block_element_regions(
+                    LayoutPoint::new(line, column),
+                    '█',
+                    color,
+                    &mut regions
+                ));
+            }
+        }
+        let rects = TerminalElement::block_element_regions_to_rects(regions);
+        assert_eq!(rects.len(), 1);
+        assert_eq!((rects[0].point.line, rects[0].point.column), (0, 0));
+        assert_eq!((rects[0].num_of_columns, rects[0].num_of_lines), (32, 72));
+
+        // A half-block image: every cell its own colour, so nothing merges.
+        let mut regions = Vec::new();
+        for line in 0..40 {
+            for column in 0..100 {
+                let color = hsla(column as f32 / 100., 1., line as f32 / 40., 1.);
+                TerminalElement::collect_block_element_regions(
+                    LayoutPoint::new(line, column),
+                    '▀',
+                    color,
+                    &mut regions,
+                );
+            }
+        }
+        assert_eq!(TerminalElement::block_element_regions_to_rects(regions).len(), 4000);
     }
 
     #[test]

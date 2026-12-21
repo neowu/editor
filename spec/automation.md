@@ -100,6 +100,7 @@ Metal, so the OS sees no UI structure; the app reports what it painted itself.
   platform text system (line layout cache misses). Compare per-frame costs,
   since animations decide how many frames a workload draws. Measure release
   builds with the window visible: macOS throttles hidden windows.
+  `benchmark.md` has the terminal benchmark built on them.
 
 ## GPUI support
 

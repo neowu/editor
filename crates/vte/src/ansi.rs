@@ -234,11 +234,14 @@ struct SyncState<T: Timeout> {
 
     /// Bytes read during the synchronized update.
     buffer: Vec<u8>,
+
+    /// How many leading bytes of `BSU_CSI` the parsed input ends with, when a read split it.
+    opener_len: usize,
 }
 
 impl<T: Timeout> Default for SyncState<T> {
     fn default() -> Self {
-        Self { buffer: Vec::with_capacity(SYNC_BUFFER_SIZE), timeout: Default::default() }
+        Self { buffer: Vec::with_capacity(SYNC_BUFFER_SIZE), timeout: Default::default(), opener_len: 0 }
     }
 }
 
@@ -261,21 +264,51 @@ impl<T: Timeout> Processor<T> {
         &self.state.sync_state.timeout
     }
 
-    /// Process a new byte from the PTY.
+    /// Process new bytes from the PTY. Returns whether the handler received anything
+    /// besides the start of a synchronized update, i.e. whether a redraw can show a change.
     #[inline]
-    pub fn advance<H>(&mut self, handler: &mut H, bytes: &[u8])
+    pub fn advance<H>(&mut self, handler: &mut H, bytes: &[u8]) -> bool
     where
         H: Handler,
     {
+        let mut changed = false;
         let mut processed = 0;
         while processed != bytes.len() {
             if self.state.sync_state.timeout.pending_timeout() {
-                processed += self.advance_sync(handler, &bytes[processed..]);
+                let buffered = self.state.sync_state.buffer.len();
+                let count = self.advance_sync(handler, &bytes[processed..]);
+                // The buffer grows by exactly `count` unless the update ended and was applied.
+                changed |= self.state.sync_state.buffer.len() != buffered + count;
+                processed += count;
             } else {
                 let mut performer = Performer::new(&mut self.state, handler);
-                processed += self.parser.advance_until_terminated(&mut performer, &bytes[processed..]);
+                let count = self.parser.advance_until_terminated(&mut performer, &bytes[processed..]);
+                changed |= self.saw_change(&bytes[processed..processed + count]);
+                processed += count;
             }
         }
+        changed
+    }
+
+    /// Whether `parsed` held anything besides the start of a synchronized update, which
+    /// may arrive split over several reads.
+    fn saw_change(&mut self, parsed: &[u8]) -> bool {
+        let sync_state = &mut self.state.sync_state;
+        let opener_len = mem::take(&mut sync_state.opener_len);
+        if BSU_CSI[opener_len..].starts_with(parsed) {
+            if opener_len + parsed.len() == SYNC_ESCAPE_LEN {
+                return !sync_state.timeout.pending_timeout();
+            }
+            sync_state.opener_len = opener_len + parsed.len();
+            return false;
+        }
+        if let Some(escape) = memchr::memrchr(0x1B, parsed)
+            && parsed.len() - escape < SYNC_ESCAPE_LEN
+            && BSU_CSI.starts_with(&parsed[escape..])
+        {
+            sync_state.opener_len = parsed.len() - escape;
+        }
+        true
     }
 
     /// End a synchronized update.
@@ -307,12 +340,6 @@ impl<T: Timeout> Processor<T> {
             self.state.sync_state.timeout.clear_timeout();
             self.state.sync_state.buffer.clear();
         }
-    }
-
-    /// Number of bytes in the synchronization buffer.
-    #[inline]
-    pub const fn sync_bytes_count(&self) -> usize {
-        self.state.sync_state.buffer.len()
     }
 
     /// Process a new byte during a synchronized update.
@@ -2241,5 +2268,59 @@ mod tests {
         parser.advance(&mut handler, b"\x1b[?2026l");
         assert_eq!(parser.state.sync_state.timeout.is_sync, 0);
         assert_eq!(handler.attr.take(), Some(Attr::Underline));
+    }
+
+    #[test]
+    fn advance_reports_whether_the_handler_saw_a_change() {
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MockHandler::default();
+
+        assert!(parser.advance(&mut handler, b"text"));
+
+        // The start of an update and bytes buffered behind it change nothing yet.
+        assert!(!parser.advance(&mut handler, b"\x1b[?2026h\x1b[1m"));
+        assert!(!parser.advance(&mut handler, b"buffered"));
+        assert!(handler.attr.is_none());
+
+        // Ending the update applies it, also when the next one starts in the same bytes.
+        assert!(parser.advance(&mut handler, b"\x1b[?2026l\x1b[?2026h\x1b[4m"));
+        assert_eq!(handler.attr.take(), Some(Attr::Bold));
+        assert!(!parser.advance(&mut handler, b"more"));
+        assert!(parser.advance(&mut handler, b"\x1b[?2026l"));
+        assert_eq!(parser.state.sync_state.timeout.is_sync, 0);
+
+        // Output ahead of the start is drawn; a start alone is not.
+        assert!(parser.advance(&mut handler, b"text\x1b[?2026hbuffered"));
+        assert!(parser.advance(&mut handler, b"\x1b[?2026l"));
+        assert!(!parser.advance(&mut handler, b"\x1b[?2026h"));
+    }
+
+    #[test]
+    fn advance_reports_no_change_for_an_opener_split_over_reads() {
+        let opener = b"\x1b[?2026h";
+        for split in 1..opener.len() {
+            let mut parser = Processor::<TestSyncHandler>::new();
+            let mut handler = MockHandler::default();
+
+            assert!(!parser.advance(&mut handler, &opener[..split]), "split {split}");
+            let mut rest = opener[split..].to_vec();
+            rest.extend_from_slice(b"\x1b[1m");
+            assert!(!parser.advance(&mut handler, &rest), "split {split}");
+            assert!(handler.attr.is_none());
+            assert!(parser.advance(&mut handler, b"\x1b[?2026l"));
+            assert_eq!(handler.attr.take(), Some(Attr::Bold));
+
+            // Output ahead of the split opener is drawn once, by the read that carries it.
+            let mut first = b"text".to_vec();
+            first.extend_from_slice(&opener[..split]);
+            assert!(parser.advance(&mut handler, &first), "split {split}");
+            assert!(!parser.advance(&mut handler, &opener[split..]), "split {split}");
+            assert!(parser.advance(&mut handler, b"\x1b[?2026l"));
+
+            // The same leading bytes ending another sequence are a change.
+            assert!(!parser.advance(&mut handler, &opener[..split]));
+            assert!(parser.advance(&mut handler, b"\x1b[4m"), "split {split}");
+            assert_eq!(handler.attr.take(), Some(Attr::Underline));
+        }
     }
 }

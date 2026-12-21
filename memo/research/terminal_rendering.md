@@ -1,5 +1,155 @@
 # Terminal rendering research
 
+Current state first (2026-12-21, after the fixes), then the 2026-11-24 study
+of shaping and run granularity it builds on.
+
+# Baseline 2026-12-21
+
+Release build of the working tree on `0b93429fd` plus the fixes listed under
+"What changed". Apple M5 Max, macOS 27.3, built-in display at 120 Hz (8.3 ms
+per frame). Terminal mode, one tab, empty project, window 1728x1080, grid
+187x50. Measured with `test/terminal_bench.py` (`spec/benchmark.md`): 3 s per workload, one run.
+
+Short version:
+
+- Every workload draws inside the frame budget except `dense`, which sits on
+  it: 7.9 ms draw + 0.2 ms present, p95 8.5 ms.
+- A normal frame draws in 1.9-3.4 ms and 10-18 M instructions, plus about
+  0.5 ms present, whatever changed.
+- The window draws one frame per update: no redundant frames are left in
+  these workloads.
+- Throughput is not a limit (about 140 MB/s, set by the writer).
+- What is left is `dense` paint (6.7 ms for 9,350 one-cell runs), shaping
+  new text, and redoing unchanged rows every frame.
+
+## Frame cost
+
+Mean ms. Draw is the whole draw; build and paint are phases inside it.
+Present is timed separately, so a frame costs draw + present. p95 is of draw.
+
+| Workload | Updates | Frames | Draw (build, paint), present | p95 | Lines shaped | M instr/frame | Main thread |
+|---|---|---|---|---|---|---|---|
+| tfapply, 33/s | 73 | 123 | 1.94 (0.67, 1.03), 0.43 | 3.25 | 2,899 | 12.3 | 11% |
+| htop, 10/s | 30 | 33 | 3.39 (0.96, 1.97), 0.65 | 4.11 | 1,308 | 18.2 | 5% |
+| vimscroll, 60/s | 180 | 182 | 2.00 (0.77, 0.94), 0.45 | 2.48 | 675 | 10.1 | 18% |
+| vimpage, 30/s, synchronized | 90 | 92 | 2.99 (0.75, 1.90), 0.46 | 3.65 | 5,090 | 15.1 | 12% |
+| vimpage-nosync, 30/s | 91 | 94 | 2.95 (0.75, 1.86), 0.47 | 3.66 | 4,702 | 14.7 | 12% |
+| spinner, 12/s | 36 | 38 | 1.99 (0.83, 0.86), 0.62 | 2.26 | 4 | 9.7 | 4% |
+| dense, 30/s | 90 | 164 | 7.93 (0.51, 6.73), 0.24 | 8.54 | 27 | 168.1 | 47% |
+| idle | 0 | 4 | 0.70 (0.52, 0.12), 0.62 | 0.82 | 0 | 3.1 | 0.3% |
+
+- The cost barely depends on how much changed: one spinner cell costs as
+  much as a scrolled screen. Every frame copies all cells, rebuilds all runs
+  and paints all glyphs.
+- Low update rates look dearer in ms (htop, spinner) because the CPU idles
+  between frames; compare instructions.
+- `tfapply` and `dense` draw more frames than updates because one update
+  arrives over several pty reads. `dense` writes 380 KB per update.
+- A burst of about 54 cheap frames (0.56 ms each) is drawn 1-3 s after a
+  command starts and nothing after it. The benchmark warms up past it. Not
+  looked into.
+
+## What changed since `0b93429fd`
+
+Same script, both builds made the same way, one 3 s run each. Two more
+rounds with a shorter warm-up repeated within 1% in instructions per frame.
+
+| Workload | Before | After |
+|---|---|---|
+| dense, draw | 38.1 ms (build 30.9) | 7.9 ms (build 0.5) |
+| dense, instructions per frame | 1,202 M | 168 M |
+| dense, frames shown in 3 s | 71 | 164 |
+| dense, main thread | 89% | 47% |
+| vimpage synchronized, frames for 90 updates | 112 | 92 |
+| vimpage synchronized, main thread | 14.4% | 12.4% |
+| htop, draw (paint) | 3.59 (2.18) ms | 3.39 (1.97) ms |
+| htop, instructions per frame | 18.8 M | 18.2 M |
+| vimscroll / spinner / tfapply, instructions per frame | 10.2 / 9.8 / 12.2 M | 10.1 / 9.7 / 12.3 M |
+
+- **Background merge.** `merge_background_regions` was quadratic and, for
+  cell backgrounds, did nothing a per-line region does not already do. Cell
+  backgrounds now become rects directly; block elements merge in one pass
+  (`merge_regions_vertically`). The estimate was 36 ms to 8 ms; measured
+  38.1 to 7.9.
+- **Synchronized updates.** The pty reader woke the window for a read that
+  only opened an update (`CSI ? 2026 h`), so an update spanning several
+  reads drew twice. `Processor::advance` now reports whether anything
+  changed, also when the opener is split across reads. With a screen whose
+  updates are larger (every word its own colour) the same workload went
+  from 148 to 91 frames for 90 updates.
+- **Small items.** `ShapedLine` keeps one `DecorationRun` inline instead of
+  32, a run's text no longer reserves 100 bytes, and the timing code in
+  `layout_grid` and `paint` is gone. Together about 3% fewer instructions
+  on htop and nothing measurable elsewhere; the profile's 5-8% `memmove`
+  share did not turn into that much. The cost is one allocation when an
+  editor line with more than one decoration run is shaped; not measured in
+  the editor.
+
+The short benchmark gives the same picture as the earlier runs of 5-10 s
+per workload on `0b93429fd`: tfapply 1.90 then, 1.95 now on the same commit;
+htop 3.24 / 3.59; vimscroll 1.74 / 2.11; vimpage 2.51 / 2.62; spinner
+2.05 / 2.01; dense 35.7 / 38.1.
+
+## Where a frame goes
+
+`sample` on the main thread of `0b93429fd`, share of `Window::draw`, from
+the earlier long runs (600-1,600 samples per workload; small rows are
+rough). Not repeated after the fixes, which changed `dense` and little else.
+
+| | vimscroll | vimtype | k9s | htop | tfapply |
+|---|---|---|---|---|---|
+| `TerminalElement::paint` | 47% | 49% | 38% | 72% | 53% |
+| - `paint_line` (glyph sprites, scene, bounds tree) | 30% | 33% | 29% | 22% | 17% |
+| - `shape_line` | 14% | 12% | 7% | 48% | 33% |
+| - - of which CoreText (cache misses) | 4% | 3% | 5% | 40% | 30% |
+| `TerminalElement::prepaint` (`layout_grid`) | 22% | 19% | 16% | 9% | 7% |
+| - of which `Terminal::sync` (cell copy) | 5% | 3% | 3% | 2% | 1% |
+| Present (`MacWindow::draw`) | 8% | 8% | 27% | 6% | 15% |
+| Rest of the window (layout, tab bar, views) | ~15% | ~15% | ~15% | ~10% | ~15% |
+
+Throughput, same build and runs: 138-153 MB/s for 89-235 MB floods while
+the window kept drawing at 117-126 frames/s. The rate is the writer's: the
+pty reader spent 37% of its time waiting for bytes.
+
+## Open
+
+Ordered by what to try first. `memo/code_review.md` argues the first two
+and the order of the rest.
+
+1. **Empty glyph bounds.** The macOS raster path pads every glyph by a
+   pixel, so a space's empty bounds become 2x2 and pass GPUI's empty-glyph
+   check: every space is a sprite. Whole-line runs keep their spaces, and
+   `paint_line` is 17-33% of a frame. Small change; check that a space's
+   bounds really are empty in the terminal font.
+2. **Font metrics per `FontId`.** On a layout cache miss `layout_line` calls
+   `font::metrics` per font run, which measures `m`, `0`, bounds and
+   underline; layout needs ascent, descent and units per em. Helps every
+   cache miss, editor included.
+3. **`dense` paint.** 6.7 ms for one run per cell: one `shape_line` call,
+   one `SharedString` and one background rect each. It is the only workload
+   at the budget. Not profiled since the fix.
+4. **Unchanged rows.** Copying cells, building runs and painting glyphs for
+   rows that did not change is 60-70% of a TUI frame. Replaying a row's
+   recorded paint, as the editor does (`3641f2026`), is the smaller step;
+   caching row layout too is the larger. Only this lowers the 2 ms floor.
+   Not needed for the budget; it would cut CPU for TUIs that update all day.
+5. **Shaping new text.** 30% of a streaming frame and 40% of an htop-style
+   redraw, 0.6-1.0 ms at most. The fast path at the end of this file is a
+   second glyph path that has to match CoreText: same glyph ids under the
+   font's default features (only `calt` is off), the rule in
+   `apply_force_width_to_layout` that a glyph within 1 px keeps its shaped
+   x, and no combining or joining characters. Deferred.
+
+Left alone: the `SharedString` built per run each frame (avoiding it needs
+a new gpui paint entry point, for one allocation per run over 23 bytes) and
+the cursor character shaped every frame (a cache hit).
+
+Not a problem: pty throughput, run granularity, present time. Not measured:
+scrolling back through history, selection, search, resize, the smaller
+152x41 grid after the fixes.
+
+# Shaping and run granularity (2026-11-24)
+
 Evaluated 2026-11-24 (macOS only, release build).
 
 Question: the terminal uses a fixed-width font on a cell grid, so can text

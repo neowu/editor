@@ -85,10 +85,6 @@ impl fmt::Debug for LineWithInvisibles {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Text is the common variant; boxing it would allocate per line per frame"
-)]
 pub(super) enum LineFragment {
     Text(ShapedLine),
     Element { id: ChunkRendererId, size: Size<Pixels>, len: usize },

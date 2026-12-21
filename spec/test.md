@@ -93,6 +93,8 @@ Clippy flags debug assertions. Reserve runtime assertions for invariants that mu
     unresolved answer.
   - Add a file to `assets/` to cover another language; run it before and
     after a highlighting change.
+- `test/terminal_bench.py` is a script, not a package: the terminal rendering
+  benchmark, driven through `edctl` (`benchmark.md`).
 - Name packages `<topic>_test`. Members are picked up by `test/*`.
 
 ## Running
