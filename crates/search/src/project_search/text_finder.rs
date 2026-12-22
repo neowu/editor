@@ -28,7 +28,6 @@ use gpui::Window;
 use language::Buffer;
 use picker::Picker;
 use project::ProjectPath;
-use project::search::SearchResult;
 use text::Anchor;
 use workspace::ItemHandle;
 use workspace::ModalView;
@@ -183,7 +182,7 @@ impl TextFinder {
         WeakEntity::clone(&self.picker.read(cx).delegate.project_search_view.read(cx).workspace)
     }
 
-    fn take_search_task(&self, cx: &mut App) -> Option<Task<Option<project::SearchResults<SearchResult>>>> {
+    fn take_search_task(&self, cx: &mut App) -> Option<Task<Option<project::SearchResults>>> {
         self.picker.read(cx).delegate.text_finder_turning_into_project_search.store(true, Ordering::Relaxed);
         self.picker.update(cx, |p, _| p.delegate.in_progress_search.take_connected())
     }

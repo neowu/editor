@@ -8,16 +8,13 @@ doctest = false
 path = "src/project.rs"
 
 [dependencies]
-aho-corasick.workspace = true
 app_paths.workspace = true
 async-channel.workspace = true
 async-lock = { version = "3", default-features = false }
 async_macos.workspace = true
 buffer_diff.workspace = true
 clock.workspace = true
-encoding_rs.workspace = true
 exception.workspace = true
-fancy-regex = "0"
 file_content.workspace = true
 fs.workspace = true
 futures.workspace = true
@@ -32,7 +29,7 @@ lsp.workspace = true
 lsp_types.workspace = true
 parking_lot.workspace = true
 path.workspace = true
-regex.workspace = true
+regex = { workspace = true, features = ["unicode"] }
 rope.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true

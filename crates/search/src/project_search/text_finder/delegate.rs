@@ -53,7 +53,6 @@ use picker::PickerDelegate;
 use picker::parts;
 use project::Project;
 use project::ProjectPath;
-use project::Search;
 use project::SearchResults;
 use project::search::SearchQuery;
 use project::search::SearchResult;
@@ -145,7 +144,7 @@ enum Entry {
 async fn get_ongoing_search(
     project_search_view: &Entity<ProjectSearchView>,
     cx: &mut AsyncApp,
-) -> Option<SearchResults<SearchResult>> {
+) -> Option<SearchResults> {
     let ongoing_search = project_search_view.update(cx, |view, cx| {
         view.entity.update(cx, |search, _| {
             search.pending_search.take().inspect(|_| {
@@ -236,14 +235,14 @@ async fn stream_plunder_to_picker(
 }
 
 pub(crate) enum InProgressSearch {
-    Connected(Task<Option<SearchResults<SearchResult>>>),
-    Disconnected(SearchResults<SearchResult>),
+    Connected(Task<Option<SearchResults>>),
+    Disconnected(SearchResults),
     None,
 }
 
 impl InProgressSearch {
     /// If this is in disconnected state set it to None and return the search results.
-    fn take_disconnected(&mut self) -> Option<SearchResults<SearchResult>> {
+    fn take_disconnected(&mut self) -> Option<SearchResults> {
         if matches!(self, InProgressSearch::Disconnected(_)) {
             let mut placeholder = InProgressSearch::None;
             mem::swap(self, &mut placeholder);
@@ -258,7 +257,7 @@ impl InProgressSearch {
 
     /// If a search is currently streaming into the picker, take its task so it
     /// can be awaited to recover the underlying result stream.
-    pub(crate) fn take_connected(&mut self) -> Option<Task<Option<SearchResults<SearchResult>>>> {
+    pub(crate) fn take_connected(&mut self) -> Option<Task<Option<SearchResults>>> {
         if matches!(self, InProgressSearch::Connected(_)) {
             match mem::replace(self, InProgressSearch::None) {
                 InProgressSearch::Connected(task) => Some(task),
@@ -577,10 +576,6 @@ impl Delegate {
     }
 
     fn build_search_query(&self, query: &str, cx: &Context<Picker<Self>>) -> Option<SearchQuery> {
-        if query.is_empty() {
-            return None;
-        }
-
         // Reuse the include/exclude filters configured on the shared project
         // search view so the text finder respects them too.
         let (files_to_include, files_to_exclude) = self.project_search_view.read(cx).file_path_filters(cx);
@@ -592,7 +587,7 @@ impl Delegate {
 
         match self.search_options.build_query(query, files_to_include, files_to_exclude, match_full_paths, open_buffers)
         {
-            Ok(query) => Some(query),
+            Ok(query) => Some(query).filter(|query| !query.is_empty()),
             Err(error) => {
                 log::error!("{error:#}");
                 None
@@ -1079,16 +1074,11 @@ async fn stream_results_to_picker(
     cancel_flag: Arc<AtomicBool>,
     text_finder_turning_into_project_search: Arc<AtomicBool>,
     picker: WeakEntity<Picker<Delegate>>,
-    search_results: SearchResults<SearchResult>,
+    search_results: SearchResults,
     imported_matches: ImportedMatches,
     cx: &mut AsyncApp,
-) -> Option<SearchResults<SearchResult>> {
+) -> Option<SearchResults> {
     let mut results_stream = std::pin::pin!(search_results.rx.clone().ready_chunks(SEARCH_RESULTS_BATCH_SIZE));
-
-    // Project search enforces its ranges cap per file,
-    // so one minified line slips through uncapped; cap it here.
-    let cap = Search::MAX_SEARCH_RESULT_RANGES;
-    let mut total_matches = 0;
 
     let mut clear_existing = matches!(imported_matches, ImportedMatches::No);
     while let Some(results) = results_stream.next().await {
@@ -1102,14 +1092,7 @@ async fn stream_results_to_picker(
         for result in results {
             match result {
                 SearchResult::Buffer { buffer, ranges } => {
-                    let remaining = cap.saturating_sub(total_matches + batch_matches.len());
-                    let capped = ranges.len().min(remaining);
-                    let matches = Delegate::process_search_result(&buffer, &ranges[..capped], cx);
-                    batch_matches.extend(matches);
-                    if capped < ranges.len() {
-                        limit_reached = true;
-                        break;
-                    }
+                    batch_matches.extend(Delegate::process_search_result(&buffer, &ranges, cx));
                 }
                 SearchResult::LimitReached => {
                     limit_reached = true;
@@ -1117,8 +1100,6 @@ async fn stream_results_to_picker(
                 SearchResult::WaitingForScan | SearchResult::Searching => {}
             }
         }
-
-        total_matches += batch_matches.len();
 
         if let Err(error) = picker.update(cx, |picker, cx| {
             let delegate = &mut picker.delegate;

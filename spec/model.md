@@ -110,6 +110,8 @@ each an entity with its own event enum:
   UTF-16, legacy code pages) is decoded on load, and every write (save, index
   text) is UTF-8 without a BOM. Nothing records the original encoding, so
   saving a non-UTF-8 file converts it; there is no way to pick the encoding.
+  Project search decodes files the same way, so it finds the text a buffer
+  would show. It holds the whole file while matching.
 - A model a view shows (a `Buffer`, an `ImageItem`) implements
   `project::ProjectItem` (`try_open` from a `ProjectPath`). A model several
   views read is shared through a store: one `Buffer` per file. A model only

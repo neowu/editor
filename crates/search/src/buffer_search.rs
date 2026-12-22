@@ -1035,49 +1035,17 @@ impl BufferSearchBar {
         let query: Arc<_> = if let Some(search) = self.active_search.take().filter(|_| reuse_existing_query) {
             search
         } else {
-            // Value doesn't matter, we only construct empty matchers with it
-
-            if query_is_regex(self.search_options, self.supported_options(cx)) {
-                match SearchQuery::regex(
-                    query,
-                    self.search_options.contains(SearchOptions::WHOLE_WORD),
-                    self.search_options.contains(SearchOptions::CASE_SENSITIVE),
-                    false,
-                    self.search_options.contains(SearchOptions::ONE_MATCH_PER_LINE),
-                    PathMatcher::default(),
-                    PathMatcher::default(),
-                    false,
-                    None,
-                ) {
-                    Ok(query) => query.with_replacement(self.replacement(cx)),
-                    Err(e) => {
-                        self.query_error = Some(e.to_string());
-                        self.clear_active_searchable_item_matches(window, cx);
-                        cx.notify();
-                        return done_rx;
-                    }
-                }
-            } else {
-                match SearchQuery::text(
-                    query,
-                    self.search_options.contains(SearchOptions::WHOLE_WORD),
-                    self.search_options.contains(SearchOptions::CASE_SENSITIVE),
-                    false,
-                    PathMatcher::default(),
-                    PathMatcher::default(),
-                    false,
-                    None,
-                ) {
-                    Ok(query) => query.with_replacement(self.replacement(cx)),
-                    Err(e) => {
-                        self.query_error = Some(e.to_string());
-                        self.clear_active_searchable_item_matches(window, cx);
-                        cx.notify();
-                        return done_rx;
-                    }
+            let mut options = self.search_options;
+            options.set(SearchOptions::REGEX, query_is_regex(options, self.supported_options(cx)));
+            match options.build_query(query, PathMatcher::default(), PathMatcher::default(), false, None) {
+                Ok(query) => Arc::new(query.with_replacement(self.replacement(cx))),
+                Err(e) => {
+                    self.query_error = Some(e.to_string());
+                    self.clear_active_searchable_item_matches(window, cx);
+                    cx.notify();
+                    return done_rx;
                 }
             }
-            .into()
         };
 
         self.active_search = Some(Arc::clone(&query));

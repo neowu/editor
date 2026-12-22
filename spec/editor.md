@@ -359,6 +359,12 @@
     single-line: a long query scrolls sideways. There is no multi-line
     query; match across lines with a regex (`\n`). The project search
     query and replace inputs are single-line too.
+  - Regex queries use the `regex` crate: no lookaround and no backreferences,
+    in exchange for finding a match in linear time. Whole word (project
+    search) means regex word boundaries, the same in every language: a regex
+    is bounded as a whole, so every alternative is; plain text only at the
+    ends that are word characters (`.len` matches in `a.len`). A replacement
+    refers to a group with a non-ASCII name as `${name}`.
   - Terminal search is literal only: query, count, previous / next, close.
     The regex toggle is a preference kept across items; it only applies
     where the item supports it, so a query carried into a terminal is
@@ -397,8 +403,15 @@
     the unchanged search in place; the spinner takes its place while a search
     runs. Unsaved edits in the results are offered for saving first; a
     failed save leaves the results in place.
-  - Project search shows at most 10,000 matches (5,000 files), also within
-    one file; the count gets a `+` only when matches were left out. Replace
+  - Project search uses at most 6 threads, to save power: more only contend
+    on file reads and finish no sooner.
+  - Replace next / all only edit matches of the inputs as they are now
+    (query, options, filters). If those changed since the last search, it
+    searches first (offering to save unsaved edits, as `enter` does); replace
+    all then goes ahead, replace next waits for another press. Invalid inputs
+    replace nothing.
+  - Project search shows at most 10,000 matches in 5,000 files, over the
+    whole project; the count gets a `+` only when matches were left out. Replace
     All replaces the matches shown; when some were left out it searches
     again so the rest show up for another Replace All.
     Trade-off: no re-run on file change, which would cost a full project

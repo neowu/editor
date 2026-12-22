@@ -1,28 +1,23 @@
 use std::cell::LazyCell;
 use std::collections::BTreeSet;
-use std::io::Cursor;
-use std::io::Read as _;
-use std::io::Seek as _;
+use std::io::Read;
 use std::mem;
 use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::str;
 use std::sync::Arc;
 
 use async_channel::Receiver;
 use async_channel::Sender;
 use async_channel::bounded;
 use async_channel::unbounded;
-use encoding_rs::Encoding;
+use async_macos::yield_now;
 use exception::Exception;
 use exception::exception;
 use file_content::ByteContent;
-use file_content::DecodingReader;
-use file_content::FILE_ANALYSIS_BYTES;
 use file_content::decode_byte_header;
-use file_content::detect_encoding;
+use file_content::decode_text;
 use fs::Fs;
 use futures::FutureExt as _;
 use futures::StreamExt as _;
@@ -40,6 +35,7 @@ use language::BufferSnapshot;
 use path::rel_path::RelPath;
 use rope::Rope;
 use rustc_hash::FxHashMap;
+use text::LineEnding;
 use worktree::Entry;
 use worktree::ProjectEntryId;
 use worktree::Snapshot;
@@ -49,19 +45,17 @@ use worktree::WorktreeSettings;
 use crate::ProjectItem as _;
 use crate::ProjectPath;
 use crate::buffer_store::BufferStore;
-use crate::search::DetectException;
 use crate::search::SearchQuery;
 use crate::search::SearchResult;
 use crate::worktree_store::WorktreeStore;
 
-pub struct Search {
+pub(crate) struct Search {
     buffer_store: Entity<BufferStore>,
     worktree_store: Entity<WorktreeStore>,
-    limit: usize,
     kind: SearchKind,
 }
 
-/// Represents search setup, before it is actually kicked off with Search::into_results.
+/// Represents search setup, before it is started with [`Search::start`].
 enum SearchKind {
     /// Inspects file contents on disk, loading a buffer only once a file is known to match.
     Local { fs: Arc<Fs>, worktrees: Vec<Entity<Worktree>> },
@@ -69,22 +63,11 @@ enum SearchKind {
     OpenBuffersOnly,
 }
 
-/// Grabbing just the buffer handles is cheaper than full match positions: at most one match per file.
 #[must_use]
-pub(crate) struct SearchResultsHandle {
-    results: Receiver<SearchResult>,
-    trigger_search: Box<dyn FnOnce(&mut App) -> Task<()> + Send + Sync>,
-}
-
-pub struct SearchResults<T> {
+pub struct SearchResults {
     /// Keeps the search running; dropping it cancels the search.
     _task_handle: Task<()>,
-    pub rx: Receiver<T>,
-}
-impl SearchResultsHandle {
-    pub(crate) fn results(self, cx: &mut App) -> SearchResults<SearchResult> {
-        SearchResults { _task_handle: (self.trigger_search)(cx), rx: self.results }
-    }
+    pub rx: Receiver<SearchResult>,
 }
 
 #[derive(Clone)]
@@ -106,27 +89,27 @@ impl Search {
         fs: Arc<Fs>,
         buffer_store: Entity<BufferStore>,
         worktree_store: Entity<WorktreeStore>,
-        limit: usize,
         cx: &App,
     ) -> Self {
         let mut worktrees = worktree_store.read(cx).visible_worktrees(cx).collect::<Vec<_>>();
         worktrees.sort_by_key(|worktree| worktree.read(cx).id());
-        Self { kind: SearchKind::Local { fs, worktrees }, buffer_store, worktree_store, limit }
+        Self { kind: SearchKind::Local { fs, worktrees }, buffer_store, worktree_store }
     }
 
     pub(crate) const fn open_buffers_only(
         buffer_store: Entity<BufferStore>,
         worktree_store: Entity<WorktreeStore>,
-        limit: usize,
     ) -> Self {
-        Self { kind: SearchKind::OpenBuffersOnly, buffer_store, worktree_store, limit }
+        Self { kind: SearchKind::OpenBuffersOnly, buffer_store, worktree_store }
     }
 
-    pub(crate) const MAX_SEARCH_RESULT_FILES: usize = 5_000;
-    pub const MAX_SEARCH_RESULT_RANGES: usize = 10_000;
-    /// The handle chooses between matching buffers and full results.
-    pub(crate) fn into_handle(mut self, query: SearchQuery, cx: &App) -> SearchResultsHandle {
+    const MAX_SEARCH_RESULT_FILES: usize = 5_000;
+    const MAX_SEARCH_RESULT_RANGES: usize = 10_000;
+
+    pub(crate) fn start(mut self, query: SearchQuery, cx: &App) -> SearchResults {
         const MAX_CONCURRENT_BUFFER_OPENS: usize = 64;
+        // More workers only contend on file reads: about the same wall time for twice the CPU.
+        const MAX_WORKERS: usize = 6;
 
         let mut open_buffers = FxHashMap::default();
         let mut unnamed_buffers = Vec::new();
@@ -143,12 +126,10 @@ impl Search {
             if let Some(entry_id) = buffer.entry_id(cx) {
                 open_buffers.insert(entry_id, buffer.as_rope().clone());
             } else if searches_all_unnamed_buffers {
-                if let (SearchKind::Local { .. }, Some(file)) = (&self.kind, buffer.file()) {
-                    self.limit = self.limit.saturating_sub(1);
+                if let Some(file) = buffer.file() {
                     let sort_key = (file.worktree_id(cx).to_usize(), Arc::clone(file.path()));
                     entryless_file_buffers.push((sort_key, handle));
                 } else {
-                    self.limit = self.limit.saturating_sub(1);
                     unnamed_buffers.push(handle);
                 }
             }
@@ -159,132 +140,108 @@ impl Search {
         let executor = cx.background_executor().clone();
         let (tx, rx) = unbounded();
         let (grab_buffer_snapshot_tx, grab_buffer_snapshot_rx) = unbounded::<Entity<Buffer>>();
-        let trigger_search = Box::new(move |cx: &mut App| {
-            cx.spawn(async move |cx| {
-                for buffer in unnamed_buffers {
-                    _ = grab_buffer_snapshot_tx.send(buffer).await;
-                }
+        let task = cx.spawn(async move |cx| {
+            for buffer in unnamed_buffers {
+                _ = grab_buffer_snapshot_tx.send(buffer).await;
+            }
 
-                let (find_all_matches_tx, find_all_matches_rx) = bounded(MAX_CONCURRENT_BUFFER_OPENS);
-                let query = Arc::new(query);
-                let (candidate_searcher, tasks) = match self.kind {
-                    SearchKind::OpenBuffersOnly => {
-                        let open_buffers = cx.update(|cx| self.all_loaded_buffers(&query, cx));
-                        let fill_requests = cx
-                            .background_spawn(async move {
-                                for buffer in open_buffers {
-                                    if grab_buffer_snapshot_tx.send(buffer).await.is_err() {
-                                        return;
-                                    }
+            let (find_all_matches_tx, find_all_matches_rx) = bounded(MAX_CONCURRENT_BUFFER_OPENS);
+            let query = Arc::new(query);
+            let (candidate_searcher, mut tasks) = match self.kind {
+                SearchKind::OpenBuffersOnly => {
+                    let open_buffers = cx.update(|cx| self.all_loaded_buffers(&query, cx));
+                    let fill_requests = cx
+                        .background_spawn(async move {
+                            for buffer in open_buffers {
+                                if grab_buffer_snapshot_tx.send(buffer).await.is_err() {
+                                    return;
                                 }
-                            })
-                            .boxed_local();
-                        (FindSearchCandidates::OpenBuffersOnly, vec![fill_requests])
-                    }
-                    SearchKind::Local { fs, ref mut worktrees } => {
-                        let (get_buffer_for_full_scan_tx, get_buffer_for_full_scan_rx) = unbounded();
-                        let (confirm_contents_will_match_tx, confirm_contents_will_match_rx) = bounded(64);
-                        let (sorted_search_results_tx, sorted_search_results_rx) = unbounded();
-
-                        let (input_paths_tx, input_paths_rx) = unbounded();
-                        let tasks = vec![
-                            cx.spawn(Self::provide_search_paths(
-                                mem::take(worktrees),
-                                Arc::clone(&query),
-                                input_paths_tx,
-                                sorted_search_results_tx,
-                                tx.clone(),
-                            ))
-                            .boxed_local(),
-                            Self::open_buffers(
-                                self.buffer_store,
-                                get_buffer_for_full_scan_rx,
-                                grab_buffer_snapshot_tx,
-                                entryless_file_buffers,
-                                cx.clone(),
-                            )
-                            .boxed_local(),
-                            cx.background_spawn(Self::maintain_sorted_search_results(
-                                sorted_search_results_rx,
-                                get_buffer_for_full_scan_tx,
-                                self.limit,
-                            ))
-                            .boxed_local(),
-                        ];
-                        (
-                            FindSearchCandidates::Local {
-                                fs,
-                                confirm_contents_will_match_tx,
-                                confirm_contents_will_match_rx,
-                                input_paths_rx,
-                            },
-                            tasks,
-                        )
-                    }
-                };
-
-                let should_find_all_matches = !tx.is_closed();
-
-                let worker_executor = executor.clone();
-                let worker_pool = executor.spawn(async move {
-                    let num_cpus = worker_executor.num_cpus();
-
-                    assert!(num_cpus > 0);
-                    worker_executor
-                        .scoped(|scope| {
-                            let worker_count = (num_cpus - 1).max(1);
-                            for _ in 0..worker_count {
-                                let worker = Worker {
-                                    query: Arc::clone(&query),
-                                    open_buffers: Arc::clone(&open_buffers),
-                                    candidates: candidate_searcher.clone(),
-                                    find_all_matches_rx: find_all_matches_rx.clone(),
-                                };
-                                scope.spawn(worker.run());
                             }
-
-                            drop(find_all_matches_rx);
-                            drop(candidate_searcher);
                         })
-                        .await;
-                });
+                        .boxed_local();
+                    (FindSearchCandidates::OpenBuffersOnly, vec![fill_requests])
+                }
+                SearchKind::Local { fs, ref mut worktrees } => {
+                    let (get_buffer_for_full_scan_tx, get_buffer_for_full_scan_rx) = unbounded();
+                    let (confirm_contents_will_match_tx, confirm_contents_will_match_rx) = bounded(64);
+                    let (sorted_search_results_tx, sorted_search_results_rx) = unbounded();
 
-                let (sorted_matches_tx, sorted_matches_rx) = unbounded();
-                // The caller shares this stream, so pull from it only when needed for progress: snapshots are needed
-                // only for full matches, and grabbing them unconditionally would hide matching paths from the caller.
-                let buffer_snapshots = if should_find_all_matches {
-                    Some(
-                        Self::grab_buffer_snapshots(
-                            grab_buffer_snapshot_rx,
-                            find_all_matches_tx,
-                            sorted_matches_tx,
+                    let (input_paths_tx, input_paths_rx) = unbounded();
+                    let tasks = vec![
+                        cx.spawn(Self::provide_search_paths(
+                            mem::take(worktrees),
+                            Arc::clone(&query),
+                            input_paths_tx,
+                            sorted_search_results_tx,
+                            tx.clone(),
+                        ))
+                        .boxed_local(),
+                        Self::open_buffers(
+                            self.buffer_store,
+                            get_buffer_for_full_scan_rx,
+                            grab_buffer_snapshot_tx,
+                            entryless_file_buffers,
                             cx.clone(),
                         )
                         .boxed_local(),
+                        cx.background_spawn(Self::maintain_sorted_search_results(
+                            sorted_search_results_rx,
+                            get_buffer_for_full_scan_tx,
+                        ))
+                        .boxed_local(),
+                    ];
+                    (
+                        FindSearchCandidates::Local {
+                            fs,
+                            confirm_contents_will_match_tx,
+                            confirm_contents_will_match_rx,
+                            input_paths_rx,
+                        },
+                        tasks,
                     )
-                } else {
-                    drop(find_all_matches_tx);
-                    None
-                };
-                let ensure_matches_are_reported_in_order = if should_find_all_matches {
-                    Some(Self::ensure_matched_ranges_are_reported_in_order(sorted_matches_rx, tx).boxed_local())
-                } else {
-                    drop(tx);
+                }
+            };
 
-                    None
-                };
+            let worker_executor = executor.clone();
+            let worker_pool = executor.spawn(async move {
+                let num_cpus = worker_executor.num_cpus();
 
-                future::join_all(
-                    std::iter::once(worker_pool.boxed_local())
-                        .chain(buffer_snapshots)
-                        .chain(ensure_matches_are_reported_in_order)
-                        .chain(tasks),
+                assert!(num_cpus > 0);
+                worker_executor
+                    .scoped(|scope| {
+                        let worker_count = (num_cpus - 1).clamp(1, MAX_WORKERS);
+                        for _ in 0..worker_count {
+                            let worker = Worker {
+                                query: Arc::clone(&query),
+                                open_buffers: Arc::clone(&open_buffers),
+                                candidates: candidate_searcher.clone(),
+                                find_all_matches_rx: find_all_matches_rx.clone(),
+                            };
+                            scope.spawn(worker.run());
+                        }
+
+                        drop(find_all_matches_rx);
+                        drop(candidate_searcher);
+                    })
+                    .await;
+            });
+
+            let (sorted_matches_tx, sorted_matches_rx) = unbounded();
+            tasks.push(worker_pool.boxed_local());
+            tasks.push(
+                Self::grab_buffer_snapshots(
+                    grab_buffer_snapshot_rx,
+                    find_all_matches_tx,
+                    sorted_matches_tx,
+                    cx.clone(),
                 )
-                .await;
-            })
+                .boxed_local(),
+            );
+            tasks.push(Self::ensure_matched_ranges_are_reported_in_order(sorted_matches_rx, tx).boxed_local());
+            future::join_all(tasks).await;
         });
 
-        SearchResultsHandle { results: rx, trigger_search }
+        SearchResults { _task_handle: task, rx }
     }
 
     fn provide_search_paths(
@@ -364,8 +321,9 @@ impl Search {
     async fn maintain_sorted_search_results(
         rx: Receiver<oneshot::Receiver<ProjectPath>>,
         paths_for_full_scan: Sender<ProjectPath>,
-        limit: usize,
     ) {
+        // One file past the limit tells a full result from a truncated one.
+        const LIMIT: usize = Search::MAX_SEARCH_RESULT_FILES + 1;
         let mut rx = pin!(rx);
         let mut matched = 0;
         while let Some(next_path_result) = rx.next().await {
@@ -377,7 +335,7 @@ impl Search {
                 return;
             }
             matched += 1;
-            if matched >= limit {
+            if matched >= LIMIT {
                 break;
             }
         }
@@ -445,23 +403,17 @@ impl Search {
         tx: Sender<SearchResult>,
     ) {
         _ = async move {
-            let mut matched_buffers = 0;
-            let mut matches = 0;
+            let mut budget = ResultBudget::new();
             while let Ok(next_buffer_matches) = rx.recv().await {
                 let Ok((buffer, mut ranges)) = next_buffer_matches.await else {
                     continue;
                 };
 
-                if matched_buffers > Search::MAX_SEARCH_RESULT_FILES || matches > Search::MAX_SEARCH_RESULT_RANGES {
-                    _ = tx.send(SearchResult::LimitReached).await;
-                    break;
+                let omitted = budget.take(&mut ranges);
+                if !ranges.is_empty() {
+                    tx.send(SearchResult::Buffer { buffer, ranges }).await?;
                 }
-                // A buffer cut short at the limit may have no buffer after it to report that.
-                let truncated = cap_buffer_ranges(&mut ranges);
-                matched_buffers += 1;
-                matches += ranges.len();
-                tx.send(SearchResult::Buffer { buffer, ranges }).await?;
-                if truncated {
+                if omitted {
                     _ = tx.send(SearchResult::LimitReached).await;
                     break;
                 }
@@ -589,6 +541,7 @@ struct RequestHandler<'worker> {
 impl RequestHandler<'_> {
     async fn handle_find_all_matches(&self, request: FindAllMatchesRequest) {
         let FindAllMatchesRequest { buffer, snapshot, report_matches } = request;
+        // One range past the limit tells a full result from a truncated one.
         let ranges = self
             .query
             .search(&snapshot, None, Search::MAX_SEARCH_RESULT_RANGES + 1)
@@ -612,30 +565,11 @@ impl RequestHandler<'_> {
                 }
             };
 
-            let mut file_start = Vec::with_capacity(8 * 1024);
-            (&mut file).take(8 * 1024).read_to_end(&mut file_start)?;
-            let (bom_encoding, byte_content) =
-                decode_byte_header(&file_start[..file_start.len().min(FILE_ANALYSIS_BYTES)]);
-            if byte_content == ByteContent::Binary {
+            let Some(text) = read_text(&mut file).await? else {
                 log::debug!("Skipping binary file {abs_path:?}");
                 return Ok(());
-            }
-
-            let is_plain_utf8 =
-                bom_encoding.is_none() && byte_content == ByteContent::Unknown && is_utf8_prefix(&file_start);
-            let encoding = bom_encoding.or_else(|| byte_content.encoding());
-
-            let matched = if is_plain_utf8 {
-                match self.query.detect(&mut Cursor::new(file_start).chain(&mut file)).await {
-                    Ok(matched) => matched,
-                    Err(DetectException::InvalidUtf8(_)) => self.detect_in_decoded_file(&mut file, encoding).await?,
-                    Err(DetectException::Other(error)) => return Err(error),
-                }
-            } else {
-                self.detect_in_decoded_file(&mut file, encoding).await?
             };
-
-            if matched {
+            if self.query.is_match(&text) {
                 // Yes, we should scan the whole file.
                 _ = entry.should_scan_tx.send(entry.path);
             }
@@ -643,22 +577,6 @@ impl RequestHandler<'_> {
         }
         .await
         .ok();
-    }
-
-    async fn detect_in_decoded_file(
-        &self,
-        file: &mut std::fs::File,
-        encoding: Option<&'static Encoding>,
-    ) -> Result<bool, Exception> {
-        file.rewind()?;
-        let encoding = if let Some(encoding) = encoding {
-            encoding
-        } else {
-            let encoding = detect_encoding(file).await?;
-            file.rewind()?;
-            encoding
-        };
-        Ok(self.query.detect(&mut DecodingReader::new(file, encoding)).await?)
     }
 
     async fn handle_scan_path(&self, req: InputPath) {
@@ -683,7 +601,7 @@ impl RequestHandler<'_> {
             }
 
             if let Some(text) = self.open_entries.get(&entry.id) {
-                if !self.query.detect(&mut text.bytes_in_range(0..text.len())).await? {
+                if !self.query.is_match(&text.to_string()) {
                     return Ok(());
                 }
                 _ = should_scan_tx.send(ProjectPath { worktree_id: snapshot.id(), path: Arc::clone(&entry.path) });
@@ -703,11 +621,21 @@ impl RequestHandler<'_> {
     }
 }
 
-const fn is_utf8_prefix(bytes: &[u8]) -> bool {
-    match str::from_utf8(bytes) {
-        Ok(_) => true,
-        Err(error) => error.error_len().is_none(),
+/// The text of a file as its buffer would have it, or `None` if the file is binary.
+async fn read_text(file: &mut (dyn Read + Send)) -> Result<Option<String>, Exception> {
+    const PREFIX_BYTES: usize = 8 * 1024;
+    const BLOCK_BYTES: usize = 64 * 1024;
+    let mut bytes = Vec::with_capacity(PREFIX_BYTES);
+    file.take(PREFIX_BYTES as u64).read_to_end(&mut bytes)?;
+    if decode_byte_header(&bytes).1 == ByteContent::Binary {
+        return Ok(None);
     }
+    while file.take(BLOCK_BYTES as u64).read_to_end(&mut bytes)? == BLOCK_BYTES {
+        yield_now().await;
+    }
+    let mut text = decode_text(bytes)?;
+    LineEnding::normalize(&mut text);
+    Ok(Some(text))
 }
 
 struct InputPath {
@@ -834,29 +762,99 @@ fn glob_literal_prefix(glob: &str) -> PathBuf {
     prefix
 }
 
-/// The worker collects one range past the limit only to tell a full buffer from a truncated one.
-fn cap_buffer_ranges<T>(ranges: &mut Vec<T>) -> bool {
-    let truncated = ranges.len() > Search::MAX_SEARCH_RESULT_RANGES;
-    ranges.truncate(Search::MAX_SEARCH_RESULT_RANGES);
-    truncated
+/// The files and ranges a search may still report.
+struct ResultBudget {
+    files: usize,
+    ranges: usize,
+}
+
+impl ResultBudget {
+    const fn new() -> Self {
+        Self { files: Search::MAX_SEARCH_RESULT_FILES, ranges: Search::MAX_SEARCH_RESULT_RANGES }
+    }
+
+    /// Cuts one file's ranges to what is left; returns whether any were left out.
+    fn take<T>(&mut self, ranges: &mut Vec<T>) -> bool {
+        if ranges.is_empty() {
+            return false;
+        }
+        let allowed = if self.files == 0 { 0 } else { self.ranges };
+        let omitted = ranges.len() > allowed;
+        ranges.truncate(allowed);
+        self.files = self.files.saturating_sub(1);
+        self.ranges -= ranges.len();
+        omitted
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::io::Read;
+    use std::iter::repeat_n;
+
+    use futures::executor::block_on;
 
     use super::PathBuf;
-    use super::Search;
-    use super::cap_buffer_ranges;
+    use super::ResultBudget;
     use super::glob_literal_prefix;
+    use super::read_text;
+
+    /// Total ranges reported for files with these hit counts, and whether the limit was reached.
+    fn report(hits_per_file: impl IntoIterator<Item = usize>) -> (usize, bool) {
+        let mut budget = ResultBudget::new();
+        let mut reported = 0;
+        for hits in hits_per_file {
+            let mut ranges = vec![(); hits];
+            let omitted = budget.take(&mut ranges);
+            reported += ranges.len();
+            if omitted {
+                return (reported, true);
+            }
+        }
+        (reported, false)
+    }
 
     #[test]
-    fn cap_buffer_ranges_drops_the_lookahead_and_reports_truncation() {
-        let limit = Search::MAX_SEARCH_RESULT_RANGES;
-        for (collected, kept, truncated) in [(0, 0, false), (limit, limit, false), (limit + 1, limit, true)] {
-            let mut ranges = vec![(); collected];
-            assert_eq!(cap_buffer_ranges(&mut ranges), truncated, "{collected} collected");
-            assert_eq!(ranges.len(), kept, "{collected} collected");
+    fn result_budget_caps_ranges_across_files() {
+        assert_eq!(report([10_000]), (10_000, false));
+        assert_eq!(report([10_001]), (10_000, true));
+        assert_eq!(report([9_999, 2]), (10_000, true));
+        assert_eq!(report([10_000, 0]), (10_000, false));
+        assert_eq!(report([10_000, 0, 1]), (10_000, true));
+    }
+
+    #[test]
+    fn result_budget_counts_only_files_with_hits() {
+        assert_eq!(report(repeat_n(1, 5_000)), (5_000, false));
+        assert_eq!(report(repeat_n(1, 5_001)), (5_000, true));
+        assert_eq!(report(repeat_n(0, 6_000).chain(repeat_n(1, 5_000))), (5_000, false));
+    }
+
+    #[test]
+    fn read_text_decodes_like_a_buffer() {
+        let read = |bytes: &[u8]| block_on(read_text(&mut { bytes })).expect("reading bytes can't fail");
+        assert_eq!(read(b"a\r\nb").as_deref(), Some("a\nb"));
+        assert_eq!(read(b"").as_deref(), Some(""));
+        assert_eq!(read(b"%PDF-1.7 needle"), None);
+        // Longer than the prefix that tells binary files apart, and than one block.
+        let long = "é needle\n".repeat(20_000);
+        assert_eq!(read(long.as_bytes()).as_deref(), Some(long.as_str()));
+        // Latin-1 past the prefix, and an encoding whose bytes are valid UTF-8.
+        let latin1 = [vec![b'a'; 8 * 1024], b"\xe9 needle".to_vec()].concat();
+        assert!(read(&latin1).is_some_and(|text| text.ends_with("é needle")));
+        assert_eq!(read(b"\x1b$BF|K\\8l\x1b(B").as_deref(), Some("日本語"));
+    }
+
+    #[test]
+    fn read_text_reports_a_failing_file() {
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("disk gone"))
+            }
         }
+        block_on(read_text(&mut FailingReader)).unwrap_err();
     }
 
     #[test]

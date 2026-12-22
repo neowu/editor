@@ -283,7 +283,7 @@ struct ProjectSearch {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     excerpts: Entity<MultiBuffer>,
-    pending_search: Option<Task<Option<SearchResults<SearchResult>>>>,
+    pending_search: Option<Task<Option<SearchResults>>>,
     match_ranges: Vec<Range<Anchor>>,
     active_query: Option<SearchQuery>,
     last_search_query_text: Option<String>,
@@ -351,6 +351,28 @@ const fn enter_action(searched: bool, stale: bool, has_matches: bool, phase: Sea
         SearchPhase::Typing if searched && has_matches => EnterAction::Reveal,
         SearchPhase::Confirmed if searched && has_matches => EnterAction::Next,
         SearchPhase::Idle | SearchPhase::Typing | SearchPhase::Confirmed => EnterAction::Search,
+    }
+}
+
+/// What replace next / all do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplaceAction {
+    /// The matches are not the ones the current inputs ask for: search instead of editing them.
+    Search,
+    /// Replace once the running search ends.
+    Queue,
+    /// The running search is not confirmed, so its matches may not be wanted.
+    Nothing,
+    Replace,
+}
+
+/// `searched` is as in [`enter_action`], `pending` whether a search is running.
+const fn replace_action(searched: bool, pending: bool, phase: SearchPhase) -> ReplaceAction {
+    match (searched, pending, phase) {
+        (false, ..) => ReplaceAction::Search,
+        (true, false, _) => ReplaceAction::Replace,
+        (true, true, SearchPhase::Confirmed) => ReplaceAction::Queue,
+        (true, true, SearchPhase::Idle | SearchPhase::Typing) => ReplaceAction::Nothing,
     }
 }
 
@@ -588,7 +610,7 @@ impl ProjectSearch {
 
     // At the point this is called the multibuffer has already been filled with
     // plundered results from the text finder
-    fn hook_up_ongoing_search(&mut self, search_results: SearchResults<SearchResult>, cx: &mut Context<Self>) {
+    fn hook_up_ongoing_search(&mut self, search_results: SearchResults, cx: &mut Context<Self>) {
         let turning_into_text_finder = Arc::clone(&self.turning_into_text_finder);
 
         self.reuses_excerpts = false;
@@ -604,10 +626,10 @@ impl ProjectSearch {
 /// refreshed per chunk, so highlights track results as they arrive instead of blinking in at the end.
 async fn consume_search_stream(
     project_search: WeakEntity<ProjectSearch>,
-    search_results: SearchResults<SearchResult>,
+    search_results: SearchResults,
     turning_into_text_finder: Arc<AtomicBool>,
     cx: &mut AsyncApp,
-) -> Option<SearchResults<SearchResult>> {
+) -> Option<SearchResults> {
     let reuse_excerpts = project_search.read_with(cx, |project_search, _| project_search.reuses_excerpts).ok()?;
     // Note: is cancel safe
     let mut matches = pin!(search_results.rx.clone().ready_chunks(1024));
@@ -1211,18 +1233,44 @@ impl ProjectSearchView {
         self.replacement_editor.read(cx).text(cx)
     }
 
-    fn replace_next(&mut self, _: &ReplaceNext, window: &mut Window, cx: &mut Context<Self>) {
-        if self.entity.read(cx).pending_search.is_some() {
-            self.pending_replace_next = self.entity.read(cx).phase == SearchPhase::Confirmed;
+    fn replace_action(&self, cx: &App) -> ReplaceAction {
+        let model = self.entity.read(cx);
+        replace_action(self.inputs_are_searched(cx), model.pending_search.is_some(), model.phase)
+    }
+
+    /// Searches with the current inputs, then replaces all if asked to and they were valid.
+    fn search_before_replace(&mut self, then_replace_all: bool, window: &Window, cx: &mut Context<Self>) {
+        self.debounced_search = None;
+        if !self.is_dirty(cx) {
+            self.search(SearchMode::Manual, cx);
+            self.pending_replace_all = then_replace_all && self.inputs_are_searched(cx);
             return;
         }
-        self.pending_replace_next = false;
-        if let Some(last_search_query_text) = &self.entity.read(cx).last_search_query_text
-            && self.query_editor.read(cx).text(cx) != *last_search_query_text
-        {
-            // search query has changed, restart search and bail
-            self.search(SearchMode::Manual, cx);
-            return;
+        let task = self.prompt_to_save_if_dirty_then_search(SearchMode::Manual, window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                log::error!("{error:#}");
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let searching = this.entity.read(cx).pending_search.is_some();
+                this.pending_replace_all = then_replace_all && searching && this.inputs_are_searched(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn replace_next(&mut self, _: &ReplaceNext, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.replace_action(cx);
+        self.pending_replace_next = action == ReplaceAction::Queue;
+        match action {
+            ReplaceAction::Search => {
+                self.search_before_replace(false, window, cx);
+                return;
+            }
+            ReplaceAction::Queue | ReplaceAction::Nothing => return,
+            ReplaceAction::Replace => {}
         }
         if self.entity.read(cx).match_ranges.is_empty() {
             return;
@@ -1247,18 +1295,16 @@ impl ProjectSearchView {
     }
 
     fn replace_all(&mut self, _: &ReplaceAll, window: &mut Window, cx: &mut Context<Self>) {
-        if self.entity.read(cx).pending_search.is_some() {
-            self.pending_replace_all = self.entity.read(cx).phase == SearchPhase::Confirmed;
-            return;
+        let action = self.replace_action(cx);
+        self.pending_replace_all = action == ReplaceAction::Queue;
+        match action {
+            ReplaceAction::Search => {
+                self.search_before_replace(true, window, cx);
+                return;
+            }
+            ReplaceAction::Queue | ReplaceAction::Nothing => return,
+            ReplaceAction::Replace => {}
         }
-        let query_text = self.query_editor.read(cx).text(cx);
-        let query_is_stale = self.entity.read(cx).last_search_query_text.as_deref() != Some(query_text.as_str());
-        if query_is_stale {
-            self.search(SearchMode::Manual, cx);
-            self.pending_replace_all = self.entity.read(cx).pending_search.is_some();
-            return;
-        }
-        self.pending_replace_all = false;
         if self.active_match_index.is_none() {
             return;
         }
@@ -1698,13 +1744,14 @@ impl ProjectSearchView {
         open_buffers: Option<Vec<Entity<Buffer>>>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(query) = self.build_search_query(cx, open_buffers) {
+        let query = self.build_search_query(cx, open_buffers);
+        let same_inputs = self.last_search_signature.as_ref() == Some(&signature);
+        if query.is_none() || !same_inputs {
+            self.pending_replace_next = false;
+            self.pending_replace_all = false;
+        }
+        if let Some(query) = query {
             self.debounced_search = None;
-            let same_inputs = self.last_search_signature.as_ref() == Some(&signature);
-            if !same_inputs {
-                self.pending_replace_next = false;
-                self.pending_replace_all = false;
-            }
             self.last_search_signature = Some(signature);
             self.entity.update(cx, |model, cx| model.search(query, mode, same_inputs, cx));
         }
@@ -1753,6 +1800,12 @@ impl ProjectSearchView {
             })
             .ok();
         }));
+    }
+
+    /// Whether the last search ran with the inputs as they are now.
+    fn inputs_are_searched(&self, cx: &App) -> bool {
+        self.entity.read(cx).active_query.is_some()
+            && self.last_search_signature.as_ref() == Some(&self.search_signature(cx))
     }
 
     fn search_signature(&self, cx: &App) -> SearchSignature {
@@ -1966,8 +2019,7 @@ impl ProjectSearchView {
             return;
         }
         let model = self.entity.read(cx);
-        let searched =
-            model.active_query.is_some() && self.last_search_signature.as_ref() == Some(&self.search_signature(cx));
+        let searched = self.inputs_are_searched(cx);
         let stale = model.pending_search.is_some() && !model.results_refreshed;
         match enter_action(searched, stale, !model.match_ranges.is_empty(), model.phase) {
             EnterAction::Search => self.search(SearchMode::Manual, cx),
@@ -2113,10 +2165,15 @@ impl ProjectSearchView {
         cx.notify();
 
         if self.entity.read(cx).pending_search.is_none() {
-            if self.pending_replace_all {
-                self.replace_all(&ReplaceAll, window, cx);
-            } else if self.pending_replace_next {
-                self.replace_next(&ReplaceNext, window, cx);
+            let replace_all = mem::take(&mut self.pending_replace_all);
+            let replace_next = mem::take(&mut self.pending_replace_next);
+            // Inputs edited since the request drop it.
+            if self.inputs_are_searched(cx) {
+                if replace_all {
+                    self.replace_all(&ReplaceAll, window, cx);
+                } else if replace_next {
+                    self.replace_next(&ReplaceNext, window, cx);
+                }
             }
         }
     }
@@ -2964,9 +3021,11 @@ fn input_base_styles(border_color: Hsla, map: impl FnOnce(gpui::Div) -> gpui::Di
 mod tests {
     use super::EnterAction;
     use super::RefreshAction;
+    use super::ReplaceAction;
     use super::SearchPhase;
     use super::enter_action;
     use super::refresh_action;
+    use super::replace_action;
 
     #[test]
     fn refresh_needs_a_query_and_saves_edits_first() {
@@ -2974,6 +3033,17 @@ mod tests {
         assert_eq!(refresh_action(false, true), RefreshAction::Nothing);
         assert_eq!(refresh_action(true, true), RefreshAction::PromptToSave);
         assert_eq!(refresh_action(true, false), RefreshAction::Search);
+    }
+
+    #[test]
+    fn replace_edits_only_matches_of_the_current_inputs() {
+        for phase in [SearchPhase::Idle, SearchPhase::Typing, SearchPhase::Confirmed] {
+            assert_eq!(replace_action(false, false, phase), ReplaceAction::Search);
+            assert_eq!(replace_action(false, true, phase), ReplaceAction::Search);
+            assert_eq!(replace_action(true, false, phase), ReplaceAction::Replace);
+        }
+        assert_eq!(replace_action(true, true, SearchPhase::Confirmed), ReplaceAction::Queue);
+        assert_eq!(replace_action(true, true, SearchPhase::Typing), ReplaceAction::Nothing);
     }
 
     #[test]

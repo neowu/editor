@@ -73,7 +73,6 @@ use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use search::SearchInputKind;
 use search::SearchQuery;
-use search::SearchResult;
 use search_history::SearchHistory;
 use snippet::Snippet;
 use terminals::Terminals;
@@ -96,7 +95,7 @@ use worktree_store::WorktreeStoreEvent;
 
 use crate::git_store::GitStore;
 use crate::lsp_store::SymbolLocation;
-use crate::project_search::SearchResultsHandle;
+use crate::project_search::Search;
 use crate::worktree_store::WorktreeIdCounter;
 
 mod biome;
@@ -140,7 +139,6 @@ pub use lsp_store::LspStoreEvent;
 pub use lsp_store::ProgressToken;
 pub use manifest_tree::ManifestProvidersStore;
 pub(crate) use manifest_tree::ManifestTree;
-pub use project_search::Search;
 pub use project_search::SearchResults;
 pub use worktree_store::repo_identity_path;
 
@@ -1757,27 +1755,13 @@ impl Project {
             .update(cx, |lsp_store, cx| lsp_store.on_type_format(buffer, position, trigger, push_to_history, cx))
     }
 
-    fn search_impl(&self, query: SearchQuery, cx: &Context<Self>) -> SearchResultsHandle {
-        let searcher = if query.is_opened_only() {
-            Search::open_buffers_only(
-                self.buffer_store.clone(),
-                self.worktree_store.clone(),
-                Search::MAX_SEARCH_RESULT_FILES + 1,
-            )
+    pub fn search(&self, query: SearchQuery, cx: &Context<Self>) -> SearchResults {
+        let search = if query.is_opened_only() {
+            Search::open_buffers_only(self.buffer_store.clone(), self.worktree_store.clone())
         } else {
-            Search::local(
-                Arc::clone(&self.fs),
-                self.buffer_store.clone(),
-                self.worktree_store.clone(),
-                Search::MAX_SEARCH_RESULT_FILES + 1,
-                cx,
-            )
+            Search::local(Arc::clone(&self.fs), self.buffer_store.clone(), self.worktree_store.clone(), cx)
         };
-        searcher.into_handle(query, cx)
-    }
-
-    pub fn search(&mut self, query: SearchQuery, cx: &mut Context<Self>) -> SearchResults<SearchResult> {
-        self.search_impl(query, cx).results(cx)
+        search.start(query, cx)
     }
 
     pub fn request_lsp<R: LspCommand>(

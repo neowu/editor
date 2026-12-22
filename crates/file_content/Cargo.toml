@@ -11,7 +11,7 @@ path = "src/file_content.rs"
 exception.workspace = true
 async_macos.workspace = true
 chardetng = "1.0"
-encoding_rs.workspace = true
+encoding_rs = "0"
 
 [lints]
 workspace = true

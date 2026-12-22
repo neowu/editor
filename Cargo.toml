@@ -74,7 +74,6 @@ watch = { path = "crates/watch" }
 workspace = { path = "crates/workspace" }
 worktree = { path = "crates/worktree" }
 
-aho-corasick = "1"
 async-channel = { version = "2", default-features = false }
 async-task = "4"
 async-trait = "0"
@@ -82,7 +81,6 @@ base64 = "0"
 bitflags = "2"
 clap = { version = "4", features = ["derive", "wrap_help"] }
 dispatch2 = { version = "0", default-features = false, features = ["std"] }
-encoding_rs = "0"
 etagere = "0"
 futures = "0"
 globset = "0"

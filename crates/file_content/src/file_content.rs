@@ -17,7 +17,7 @@ use exception::Exception;
 use exception::exception;
 
 /// Number of leading bytes that [`analyze_byte_content`] inspects.
-pub const FILE_ANALYSIS_BYTES: usize = 1024;
+const FILE_ANALYSIS_BYTES: usize = 1024;
 
 const DECODING_BLOCK_BYTES: usize = 64 * 1024;
 
@@ -65,10 +65,16 @@ pub fn decode_text(bytes: Vec<u8>) -> Result<String, Exception> {
     }
 
     match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\x1b') => Ok(text),
+        Ok(text) if !may_be_iso_2022_jp(&text) => Ok(text),
         Ok(text) => Ok(decode_with_detected_encoding(text.as_bytes())),
         Err(error) => Ok(decode_with_detected_encoding(error.as_bytes())),
     }
+}
+
+/// ISO-2022-JP is also valid UTF-8, but switches character sets with `ESC $` or `ESC (`. Other escape
+/// sequences, such as the colors in a log, must not cost a detection pass over the whole file.
+fn may_be_iso_2022_jp(text: &str) -> bool {
+    text.match_indices('\x1b').any(|(index, _)| matches!(text.as_bytes().get(index + 1), Some(b'$' | b'(')))
 }
 
 pub async fn detect_encoding(reader: &mut (dyn Read + Send)) -> io::Result<&'static Encoding> {
@@ -412,6 +418,19 @@ mod tests {
         let (bytes, _, _) = ISO_2022_JP.encode(JAPANESE);
         let decoded = decode_text(bytes.into_owned()).unwrap();
         assert_eq!(decoded, JAPANESE);
+    }
+
+    #[test]
+    fn may_be_iso_2022_jp_ignores_other_escape_sequences() {
+        assert!(may_be_iso_2022_jp("a\x1b$BF|\x1b(B"));
+        assert!(may_be_iso_2022_jp("\x1b[0m \x1b(I1"));
+        assert!(!may_be_iso_2022_jp("\x1b[32mINFO\x1b[0m $( \x1b"));
+    }
+
+    #[test]
+    fn decode_text_keeps_terminal_colors() {
+        let log = "\x1b[32mINFO\x1b[0m é";
+        assert_eq!(decode_text(log.into()).unwrap(), log);
     }
 
     #[test]

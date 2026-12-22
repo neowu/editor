@@ -52,8 +52,6 @@ bitflags! {
         const INCLUDE_IGNORED = 1 << SearchOption::IncludeIgnored as u8;
         // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
         const REGEX = 1 << SearchOption::Regex as u8;
-        // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
-        const ONE_MATCH_PER_LINE = 1 << SearchOption::OneMatchPerLine as u8;
         /// If set, reverse direction when finding the active match
         // lint: expect(unused_pub) visibility is written by the `bitflags!` macro
         const BACKWARDS = 1 << SearchOption::Backwards as u8;
@@ -67,7 +65,6 @@ enum SearchOption {
     CaseSensitive,
     IncludeIgnored,
     Regex,
-    OneMatchPerLine,
     Backwards,
 }
 
@@ -101,7 +98,6 @@ impl SearchOption {
             SearchOption::CaseSensitive => "Match Case Sensitivity",
             SearchOption::IncludeIgnored => "Also search files ignored by configuration",
             SearchOption::Regex => "Use Regular Expressions",
-            SearchOption::OneMatchPerLine => "One Match Per Line",
             SearchOption::Backwards => "Search Backwards",
         }
     }
@@ -112,8 +108,7 @@ impl SearchOption {
             SearchOption::CaseSensitive => icons::CASE_SENSITIVE,
             SearchOption::IncludeIgnored => icons::FILE_IGNORED,
             SearchOption::Regex => icons::REGEX,
-            // lint: expect(wildcard_match) only some variants matter here
-            _ => panic!("{self:?} is not a named SearchOption"),
+            SearchOption::Backwards => panic!("{self:?} is not a named SearchOption"),
         }
     }
 
@@ -123,8 +118,7 @@ impl SearchOption {
             SearchOption::CaseSensitive => &ToggleCaseSensitive,
             SearchOption::IncludeIgnored => &ToggleIncludeIgnored,
             SearchOption::Regex => &ToggleRegex,
-            // lint: expect(wildcard_match) only some variants matter here
-            _ => panic!("{self:?} is not a toggle action"),
+            SearchOption::Backwards => panic!("{self:?} is not a toggle action"),
         }
     }
 
@@ -188,7 +182,6 @@ impl SearchOptions {
                 self.contains(SearchOptions::WHOLE_WORD),
                 self.contains(SearchOptions::CASE_SENSITIVE),
                 self.contains(SearchOptions::INCLUDE_IGNORED),
-                self.contains(SearchOptions::ONE_MATCH_PER_LINE),
                 files_to_include,
                 files_to_exclude,
                 match_full_paths,
