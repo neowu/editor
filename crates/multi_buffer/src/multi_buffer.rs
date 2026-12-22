@@ -1202,7 +1202,7 @@ impl MultiBuffer {
                 }
                 Event::CapabilityChanged
             }
-            BufferEvent::LineEndingChanged | BufferEvent::ReloadNeeded => return,
+            BufferEvent::ReloadNeeded => return,
         });
     }
 

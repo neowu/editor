@@ -1188,7 +1188,7 @@ impl LspStore {
 
     fn on_buffer_event(&mut self, buffer: Entity<Buffer>, event: &language::BufferEvent, cx: &mut Context<Self>) {
         match event {
-            language::BufferEvent::Edited | language::BufferEvent::LineEndingChanged => {
+            language::BufferEvent::Edited => {
                 self.on_buffer_edited(buffer, cx);
             }
 

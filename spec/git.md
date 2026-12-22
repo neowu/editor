@@ -23,8 +23,16 @@
   conflicts resolved. Branch diffs stay explicit (`git::DiffBranch`).
   Trade-off: a staged snapshot that was edited again can't be inspected.
 - Diffs show non-UTF-8 text with `\u{FFFD}` (`model.md`), and UTF-16 as
-  binary, as git does. Staging, unstaging or restoring a hunk writes what the
-  diff shows, those characters included.
+  binary, as git does. Staging or unstaging a hunk writes the whole index entry
+  as the diff shows it, so those characters are staged outside the hunk too.
+  Restoring an unstaged hunk writes nothing to the index.
+- Hunk staging hands git the file's own line endings, so git's conversion
+  settings apply. Gap: with `core.autocrlf=input`, a file committed as CRLF
+  turns LF in the index, where `git add` would keep it.
+- Unstaging reverts the hunks between HEAD and the index that overlap the
+  selected one, so no HEAD line is lost or repeated. Trade-off: adjacent staged
+  lines are one such hunk and are unstaged together, even if the worktree has
+  since reverted some of them.
 - Timestamps use fixed English formats ("2024-02-24 15:04", "Feb 24, 2024"),
   not the macOS locale.
 - Rare operations are left to the terminal: `git init`, fetch from / push to a

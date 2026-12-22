@@ -115,15 +115,21 @@ each an entity with its own event enum:
   original bytes. The user decides whether to convert the file, delete the bad
   characters or leave them; no lock, save check or git check second-guesses
   that, and the buffer keeps no record of it.
+- Saving a clean buffer formats it, then writes only if that changed the text or
+  the file is missing. Language servers get `didSave` either way, since they run
+  their checks on it.
+- A reload compares the file with the text from before the read. An edit made in
+  the meantime makes it a conflict, as an edit before the change does.
 - Opening an editable file that is not UTF-8 shows a notice, since the bad
   characters may be out of view or the file opened by a project search. UTF-16
   counts even where its bytes are valid UTF-8. All files share one notice; a
   reload shows none.
 - "Convert File to UTF-8" is the one place that detects an encoding. It rereads
-  the file, so it has to run before the first save, and replaces the buffer's
-  text as one undoable edit. UTF-8 stays as it is, a few bad bytes in it
-  included. Foundation does the detection: `file` reports GBK, Big5, EUC and
-  Cyrillic text all as ISO-8859-1, and a crate is not worth it for a rare case.
+  the file, so it has to run before the first save and needs a buffer without
+  unsaved edits, and replaces the text as one undoable edit. UTF-8 stays as it
+  is, a few bad bytes in it included. Foundation does the detection: `file`
+  reports GBK, Big5, EUC and Cyrillic text all as ISO-8859-1, and a crate is
+  not worth it for a rare case.
 - Project search finds the text a buffer would show, so the ASCII parts of a
   Latin-1 or GBK file, and nothing in UTF-16. It holds the whole file while
   matching.

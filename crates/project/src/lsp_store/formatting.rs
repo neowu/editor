@@ -41,7 +41,6 @@ use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use text::Anchor;
 use text::BufferId;
-use text::LineEnding;
 use text::OffsetRangeExt as _;
 use text::ToOffset as _;
 use text::ToPoint as _;
@@ -276,13 +275,6 @@ impl LocalLspStore {
                 buffer.apply_diff(diff, cx);
             })?;
         }
-
-        // Line endings are always normalized to LF.
-        buffer.handle.update(cx, |buffer, cx| {
-            if buffer.line_ending() != LineEnding::Unix {
-                buffer.set_line_ending(LineEnding::Unix, cx);
-            }
-        });
 
         // Formatter for `code_actions_on_format` that runs before
         // the rest of the formatters

@@ -23,7 +23,6 @@ use path::rel_path::RelPath;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use text::BufferId;
-use text::LineEnding;
 use worktree::File;
 use worktree::PathChange;
 use worktree::ProjectEntryId;
@@ -268,6 +267,11 @@ impl LocalBufferStore {
         let Some(file) = File::from_dyn(buffer.read(cx).file()) else {
             return Task::ready(Err(exception!("buffer doesn't have a file")));
         };
+        if !buffer.read(cx).needs_write() {
+            // Still a save to the user: language servers run their checks on it.
+            buffer.update(cx, |buffer, cx| buffer.did_save(buffer.version(), buffer.saved_mtime(), cx));
+            return Task::ready(Ok(()));
+        }
         let worktree = file.worktree.clone();
         self.save_local_buffer(buffer, worktree, Arc::clone(&file.path), false, cx)
     }
@@ -306,14 +310,12 @@ impl LocalBufferStore {
                 }
                 Err(IoException::NotFound(_)) => cx.insert_entity(reservation, |cx| {
                     let text_buffer = text::Buffer::new(buffer_id, "");
-                    let mut buffer = Buffer::build(
+                    Buffer::build(
                         text_buffer,
                         Some(Arc::new(File { worktree, path, disk_state: DiskState::New, entry_id: None })),
                         Capability::ReadWrite,
                         cx,
-                    );
-                    apply_initial_line_ending(&mut buffer, cx);
-                    buffer
+                    )
                 }),
                 Err(error) => return Err(error.into()),
             };
@@ -349,10 +351,7 @@ impl LocalBufferStore {
     ) -> Task<Result<Entity<Buffer>, Exception>> {
         cx.spawn(async move |buffer_store, cx| {
             let buffer = cx.new(|cx| {
-                let mut buffer =
-                    Buffer::local("", cx).with_language(language.unwrap_or_else(|| language::PLAIN_TEXT.clone()), cx);
-                apply_initial_line_ending(&mut buffer, cx);
-                buffer
+                Buffer::local("", cx).with_language(language.unwrap_or_else(|| language::PLAIN_TEXT.clone()), cx)
             });
             buffer_store.update(cx, |buffer_store, cx| {
                 if let Err(error) = buffer_store.add_buffer(buffer.clone(), cx) {
@@ -579,16 +578,6 @@ impl BufferStore {
             return Task::ready(Ok(ProjectTransaction::default()));
         }
         self.local.reload_buffers(buffers, push_to_history, cx)
-    }
-}
-
-fn apply_initial_line_ending(buffer: &mut Buffer, cx: &mut Context<Buffer>) {
-    // Only applies for empty rope or a single line with no trailing newline.
-    if buffer.max_point().row > 0 {
-        return;
-    }
-    if buffer.line_ending() != LineEnding::Unix {
-        buffer.set_line_ending(LineEnding::Unix, cx);
     }
 }
 

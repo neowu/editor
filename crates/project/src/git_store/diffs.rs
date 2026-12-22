@@ -205,6 +205,10 @@ impl GitStore {
         let (index_edits, pending) =
             uncommitted_snapshot.compute_unstage_edits(unstaged_snapshot, &hunks, &buffer_snapshot);
         drop(uncommitted_snapshot);
+        // Restoring an unstaged hunk gets here too. A write would still replace the bytes that decoding changed.
+        if pending.is_empty() {
+            return Ok(());
+        }
 
         let diff_state =
             self.diffs.get(&buffer_id).cloned().ok_or_else(|| exception!("failed to find git state for buffer"))?;
@@ -224,7 +228,12 @@ impl GitStore {
         let Some(diff_state) = self.diffs.get(&buffer_id) else {
             return;
         };
-        let new_index_text = diff_state.read(cx).pending_index_text(cx).map(|rope| rope.to_string());
+        let Some(buffer) = self.buffer_store.read(cx).get(buffer_id) else {
+            return;
+        };
+        // The index text is normalized to LF; like `git add`, store the line endings the file has.
+        let line_ending = buffer.read(cx).line_ending();
+        let new_index_text = diff_state.read(cx).pending_index_text(cx).map(|rope| line_ending.apply(rope.to_string()));
         self.write_index_text_for_buffer_id(buffer_id, new_index_text, cx);
     }
 

@@ -11,6 +11,7 @@
 - support text objects and select? (seems not useful in agent era)
 - merge lsp and lsp_types?
 - add postgres lsp? useful?
+- add built in yaml lsp? to support kube yml better
 
 # framework
 - move to pure server/client arch? easy to test, easy for agent, but with latency

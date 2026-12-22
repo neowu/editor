@@ -186,8 +186,6 @@ pub enum BufferEvent {
     Edited,
     /// The buffer's `dirty` bit changed.
     DirtyChanged,
-    /// The buffer's line ending changed.
-    LineEndingChanged,
     /// The buffer was saved.
     Saved,
     /// The buffer's file was changed on disk.
@@ -305,8 +303,14 @@ pub struct Chunk<'a> {
 #[derive(Debug, Clone)]
 pub struct Diff {
     pub base_version: clock::Global,
-    pub line_ending: LineEnding,
     pub edits: Vec<(Range<usize>, Arc<str>)>,
+}
+
+impl Diff {
+    fn new(base_text: &Rope, base_version: clock::Global, new_text: &str) -> Self {
+        let edits = text_diff(&base_text.to_string(), &LineEnding::normalized(new_text));
+        Self { base_version, edits }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -528,13 +532,6 @@ impl Buffer {
         self.language_registry.clone()
     }
 
-    /// Assign the line ending type to the buffer.
-    pub fn set_line_ending(&mut self, line_ending: LineEnding, cx: &mut Context<Self>) {
-        self.text.set_line_ending(line_ending);
-        self.was_changed();
-        cx.emit(BufferEvent::LineEndingChanged);
-    }
-
     /// Assign the buffer a new [`Capability`].
     pub fn set_capability(&mut self, capability: Capability, cx: &mut Context<Self>) {
         if self.capability != capability {
@@ -561,7 +558,9 @@ impl Buffer {
     /// Reloads the contents of the buffer from disk.
     pub fn reload(&mut self, cx: &Context<Self>) -> oneshot::Receiver<Option<Transaction>> {
         let (tx, rx) = oneshot::channel();
-        let prev_version = self.text.version();
+        // Taken before the read, so that an edit made during it conflicts instead of being replaced.
+        let base_text = self.as_rope().clone();
+        let base_version = self.version();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
             let Some((new_mtime, load_bytes_task)) = this.update(cx, |this, cx| {
@@ -573,23 +572,27 @@ impl Buffer {
             };
 
             let bytes = load_bytes_task.await?;
-            let text = cx.background_spawn(async move { decode_text(bytes) }).await?;
-
-            let diff = this.update(cx, |this, cx| this.diff(text, cx))?.await;
+            let (line_ending, diff) = cx
+                .background_spawn(async move {
+                    let text = decode_text(bytes)?;
+                    Ok::<_, Exception>((LineEnding::detect(&text), Diff::new(&base_text, base_version, &text)))
+                })
+                .await?;
             this.update(cx, |this, cx| {
                 if this.version() == diff.base_version {
                     this.finalize_last_transaction();
+                    this.text.set_line_ending(line_ending);
                     this.apply_diff(diff, cx);
                     let transaction = this.finalize_last_transaction().cloned();
                     tx.send(transaction).ok();
                     this.has_conflict = false;
-                    this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
+                    this.did_reload(this.version(), new_mtime, cx);
                 } else {
                     if !diff.edits.is_empty() || this.edits_since::<usize>(&diff.base_version).next().is_some() {
                         this.has_conflict = true;
                     }
 
-                    this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
+                    this.did_reload(diff.base_version, this.saved_mtime, cx);
                 }
 
                 this.reload_task.take();
@@ -603,16 +606,26 @@ impl Buffer {
         let Some(file) = self.file.as_ref().and_then(|file| file.as_local()) else {
             return Task::ready(Err(exception!("buffer doesn't have a file")));
         };
+        if let Err(error) = self.check_convertible() {
+            return Task::ready(Err(error));
+        }
+        let base_text = self.as_rope().clone();
+        let base_version = self.version();
         let load_bytes = file.load_bytes(cx);
         cx.spawn(async move |this, cx| {
             let bytes = load_bytes.await?;
-            let text = cx.background_spawn(async move { convert_to_utf8(&bytes) }).await;
-            let diff = this.update(cx, |this, cx| this.diff(text, cx))?.await;
+            let (line_ending, diff) = cx
+                .background_spawn(async move {
+                    let text = convert_to_utf8(&bytes);
+                    (LineEnding::detect(&text), Diff::new(&base_text, base_version, &text))
+                })
+                .await;
             this.update(cx, |this, cx| {
                 if this.version() != diff.base_version {
                     return Err(exception!("The file changed during the conversion"));
                 }
                 this.finalize_last_transaction();
+                this.text.set_line_ending(line_ending);
                 this.apply_diff(diff, cx);
                 this.finalize_last_transaction();
                 Ok(())
@@ -620,17 +633,21 @@ impl Buffer {
         })
     }
 
+    /// The conversion replaces the text with the file's, which would discard unsaved edits.
+    fn check_convertible(&self) -> Result<(), Exception> {
+        if self.read_only() {
+            return Err(exception!("The file is read-only"));
+        }
+        if self.is_dirty() {
+            return Err(exception!("Save or undo your changes before converting the file"));
+        }
+        Ok(())
+    }
+
     /// This method is called to signal that the buffer has been reloaded.
-    fn did_reload(
-        &mut self,
-        version: clock::Global,
-        line_ending: LineEnding,
-        mtime: Option<MTime>,
-        cx: &mut Context<Self>,
-    ) {
+    fn did_reload(&mut self, version: clock::Global, mtime: Option<MTime>, cx: &mut Context<Self>) {
         self.saved_version = version;
         self.has_unsaved_edits.set((self.saved_version.clone(), false));
-        self.text.set_line_ending(line_ending);
         self.saved_mtime = mtime;
         self.was_changed();
         cx.emit(BufferEvent::Reloaded);
@@ -674,7 +691,7 @@ impl Buffer {
             self.finalize_last_transaction();
             self.edit([(0..self.len(), "")], None, cx);
             self.finalize_last_transaction();
-            self.did_reload(self.version(), self.line_ending(), None, cx);
+            self.did_reload(self.version(), None, cx);
         }
         if file_changed {
             self.refresh_highlighter(cx);
@@ -934,30 +951,18 @@ impl Buffer {
     {
         let old_text = self.as_rope().clone();
         let base_version = self.version();
-        cx.background_spawn(async move {
-            let old_text = old_text.to_string();
-            let new_text = new_text.as_ref();
-            let line_ending = LineEnding::detect(new_text);
-            let new_text = LineEnding::normalized(new_text);
-            let edits = text_diff(&old_text, &new_text);
-            Diff { base_version, line_ending, edits }
-        })
+        cx.background_spawn(async move { Diff::new(&old_text, base_version, new_text.as_ref()) })
     }
 
     /// With `modified_rows`, only lines in those ranges are trimmed; otherwise the whole buffer.
     pub fn remove_trailing_whitespace(&self, modified_rows: Option<&[Range<u32>]>, cx: &App) -> Task<Diff> {
         let old_text = self.as_rope().clone();
-        let line_ending = self.line_ending();
         let base_version = self.version();
         let modified_rows = modified_rows.map(<[Range<u32>]>::to_vec);
         cx.background_spawn(async move {
             let ranges = trailing_whitespace_ranges(&old_text, modified_rows.as_deref());
             let empty = Arc::<str>::from("");
-            Diff {
-                base_version,
-                line_ending,
-                edits: ranges.into_iter().map(|range| (range, Arc::clone(&empty))).collect(),
-            }
+            Diff { base_version, edits: ranges.into_iter().map(|range| (range, Arc::clone(&empty))).collect() }
         })
     }
 
@@ -965,7 +970,6 @@ impl Buffer {
     /// Selection), only append one if the last row is selected, so unselected rows aren't deleted.
     pub fn ensure_final_newline(&self, modified_rows: Option<&[Range<u32>]>) -> Diff {
         let len = self.len();
-        let line_ending = self.line_ending();
         let base_version = self.version();
         let newline = Arc::<str>::from("\n");
 
@@ -990,7 +994,7 @@ impl Buffer {
             }
             if already_normalized { Vec::new() } else { Vec::from([(offset..len, newline)]) }
         };
-        Diff { base_version, line_ending, edits }
+        Diff { base_version, edits }
     }
 
     /// Parts of the diff that conflict with changes made since it was calculated are discarded.
@@ -1023,7 +1027,6 @@ impl Buffer {
         });
 
         self.start_transaction();
-        self.text.set_line_ending(diff.line_ending);
         self.edit(adjusted_edits, None, cx);
         self.end_transaction(cx)
     }
@@ -1053,6 +1056,16 @@ impl Buffer {
             Some(DiskState::New | DiskState::Deleted) => !self.is_empty() && self.has_unsaved_edits(),
             _ => self.has_unsaved_edits(),
         }
+    }
+
+    /// Whether a save has anything to write. The text alone can't tell: decoding may have replaced some of the
+    /// file's bytes, and a clean buffer leaves them alone.
+    pub fn needs_write(&self) -> bool {
+        self.is_dirty() || self.has_conflict() || !self.file.as_ref().is_some_and(|file| file.disk_state().exists())
+    }
+
+    pub const fn saved_mtime(&self) -> Option<MTime> {
+        self.saved_mtime
     }
 
     /// Checks if the buffer and its file have both changed since the buffer
@@ -2541,6 +2554,7 @@ mod tests {
     use super::BufferChunks;
     use super::BufferSnapshot;
     use super::Capability;
+    use super::Diff;
     use super::IndentSize;
     use super::LanguageAwareStyling;
     use super::bracket_indent_suggestions;
@@ -2555,6 +2569,36 @@ mod tests {
     use crate::language_settings::LanguageSettings;
     use crate::lexer_tokens::LexerTokens;
     use crate::lexer_tokens::Tokens;
+
+    fn buffer(text: &str, capability: Capability) -> Buffer {
+        let text = TextBuffer::new(BufferId::new(1).unwrap(), text);
+        Buffer::new(text, None, capability, Arc::new(LanguageSettings::fallback()))
+    }
+
+    #[test]
+    fn needs_write_without_a_file() {
+        assert!(buffer("a\n", Capability::ReadWrite).needs_write());
+    }
+
+    #[test]
+    fn check_convertible_requires_a_clean_writable_buffer() {
+        buffer("a\n", Capability::ReadOnly).check_convertible().unwrap_err();
+        let mut buffer = buffer("a\n", Capability::ReadWrite);
+        buffer.check_convertible().unwrap();
+        buffer.text.edit([(0..0, "b")]);
+        buffer.check_convertible().unwrap_err();
+    }
+
+    #[test]
+    fn diff_is_against_the_text_it_was_given() {
+        let mut buffer = buffer("a\nb\n", Capability::ReadWrite);
+        let (base_text, base_version) = (buffer.as_rope().clone(), buffer.version());
+        buffer.text.edit([(0..0, "typed ")]);
+        let diff = Diff::new(&base_text, base_version, "a\r\nc\r\n");
+        assert_eq!(diff.edits, [(2..3, "c".into())]);
+        // So an edit made while the file was read is a conflict.
+        assert_ne!(diff.base_version, buffer.version());
+    }
 
     #[test]
     fn heading_tree_nests_by_level_and_ends_before_the_next_not_deeper() {

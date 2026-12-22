@@ -606,9 +606,8 @@ impl BufferDiffSnapshot {
         buffer: &text::BufferSnapshot,
     ) -> (Option<Vec<(Range<usize>, Arc<str>)>>, Vec<PendingHunk>) {
         compute_unstage_edits(
-            self.base_text_exists.then(|| self.base_text.as_rope()),
-            unstaged_diff.base_text_exists.then(|| unstaged_diff.base_text.as_rope()),
-            &unstaged_diff.hunks,
+            self.base_text_exists.then_some(&self.base_text),
+            unstaged_diff.base_text_exists.then_some(&unstaged_diff.base_text),
             hunks,
             buffer,
         )
@@ -745,124 +744,64 @@ impl BufferDiffSnapshot {
     }
 }
 
+/// Reverts what HEAD and the index differ in within `hunks`.
 fn compute_unstage_edits(
-    head_text: Option<&Rope>,
-    index_text: Option<&Rope>,
-    unstaged_hunks: &SumTree<InternalDiffHunk>,
+    head: Option<&text::BufferSnapshot>,
+    index: Option<&text::BufferSnapshot>,
     hunks: &[DiffHunk],
     buffer: &text::BufferSnapshot,
 ) -> (Option<Vec<(Range<usize>, Arc<str>)>>, Vec<PendingHunk>) {
     let sense = PendingSense::SetSecondaryStatus { stage: false };
-    let version = buffer.version().clone();
+    let version = buffer.version();
 
     // A file missing from HEAD or the index is created or deleted in the index as a whole.
-    let (Some(head_text), Some(index_text)) = (head_text, index_text) else {
-        log::debug!("unstage all");
-        let index_range = 0..index_text.map_or(0, Rope::len);
+    let (Some(head), Some(index)) = (head, index) else {
+        let index_range = 0..index.map_or(0, text::BufferSnapshot::len);
+        log::debug!("unstaging a whole file");
         let pending = vec![PendingHunk::new(
             Anchor::min_max_range_for_buffer(buffer.buffer_id()),
             index_range.clone(),
-            version,
+            version.clone(),
             sense,
         )];
-        return (head_text.map(|head_text| vec![(index_range, Arc::from(head_text.to_string()))]), pending);
+        return (head.map(|head| vec![(index_range, Arc::from(head.text()))]), pending);
     };
 
-    let mut unstaged_hunk_cursor = unstaged_hunks.cursor::<DiffHunkSummary>(buffer);
-    unstaged_hunk_cursor.next();
-
-    let mut prev_unstaged_hunk_buffer_end = 0;
-    let mut prev_unstaged_hunk_base_text_end = 0;
-    let mut edits = Vec::<(Range<usize>, Arc<str>)>::new();
-    let mut pending = Vec::<PendingHunk>::new();
-
+    let head_text = head.as_rope();
+    let staged_hunks = compute_hunks(Some((Arc::from(head.text()), head_text.clone())), index, None);
     // Skip hunks that are already unstaged.
-    let mut hunks_iter =
-        hunks.iter().filter(|hunk| hunk.secondary_status != DiffHunkSecondaryStatus::HasSecondaryHunk).peekable();
-
-    while let Some(hunk) = hunks_iter.next() {
-        let buffer_range = hunk.buffer_range.clone();
-        let diff_base_byte_range = hunk.diff_base_byte_range.clone();
-        pending.push(PendingHunk::new(buffer_range.clone(), diff_base_byte_range.clone(), version.clone(), sense));
-
-        // Advance unstaged_hunk_cursor to skip unstaged hunks before current hunk
-        let skipped_unstaged = unstaged_hunk_cursor.slice(&buffer_range.start, Bias::Left);
-
-        if let Some(unstaged_hunk) = skipped_unstaged.last() {
-            prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
-            prev_unstaged_hunk_buffer_end = unstaged_hunk.buffer_range.end.to_offset(buffer);
-        }
-
-        // Find where this hunk is in the index if it doesn't overlap
-        let mut buffer_offset_range = buffer_range.to_offset(buffer);
-        let start_overshoot = buffer_offset_range.start - prev_unstaged_hunk_buffer_end;
-        let mut index_start = prev_unstaged_hunk_base_text_end + start_overshoot;
-
-        loop {
-            // Merge this hunk with any overlapping unstaged hunks.
-            if let Some(unstaged_hunk) = unstaged_hunk_cursor.item() {
-                let unstaged_hunk_offset_range = unstaged_hunk.buffer_range.to_offset(buffer);
-                if unstaged_hunk_offset_range.start <= buffer_offset_range.end {
-                    prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
-                    prev_unstaged_hunk_buffer_end = unstaged_hunk_offset_range.end;
-
-                    index_start = index_start.min(unstaged_hunk.diff_base_byte_range.start);
-                    buffer_offset_range.start = buffer_offset_range.start.min(unstaged_hunk_offset_range.start);
-                    buffer_offset_range.end = buffer_offset_range.end.max(unstaged_hunk_offset_range.end);
-
-                    unstaged_hunk_cursor.next();
-                    continue;
-                }
-            }
-
-            // If any unstaged hunks were merged, then subsequent acted-on hunks
-            // may now overlap this hunk. Merge them.
-            if let Some(next_hunk) = hunks_iter.peek() {
-                let next_hunk_offset_range = next_hunk.buffer_range.to_offset(buffer);
-                if next_hunk_offset_range.start <= buffer_offset_range.end {
-                    buffer_offset_range.end = buffer_offset_range.end.max(next_hunk_offset_range.end);
-                    let merged_hunk = hunks_iter.next().expect("peeked hunk exists");
-                    pending.push(PendingHunk::new(
-                        merged_hunk.buffer_range.clone(),
-                        merged_hunk.diff_base_byte_range.clone(),
-                        version.clone(),
-                        sense,
-                    ));
-                    continue;
-                }
-            }
-
-            break;
-        }
-
-        let end_overshoot = buffer_offset_range.end.saturating_sub(prev_unstaged_hunk_buffer_end);
-        let index_end = prev_unstaged_hunk_base_text_end + end_overshoot;
-
-        // The buffer may have been edited since the diff was computed, so the overshoot mapping can exceed
-        // the index text.
-        let index_end = index_end.min(index_text.len());
-        let index_start = index_start.min(index_end);
-        let index_byte_range = index_start..index_end;
-
-        log::debug!("unstaging hunk {buffer_offset_range:?}");
-        let replacement_text: Arc<str> = Arc::from(head_text.chunks_in_range(diff_base_byte_range).collect::<String>());
-
-        // Distinct worktree hunks can project to touching index ranges; merge them so the edit list stays
-        // strictly disjoint, which pending-edit eviction relies on.
-        if let Some((last_range, last_text)) = edits.last_mut()
-            && index_byte_range.start <= last_range.end
-        {
-            last_range.end = index_byte_range.end;
-            let mut merged_text = String::with_capacity(last_text.len() + replacement_text.len());
-            merged_text.push_str(last_text);
-            merged_text.push_str(&replacement_text);
-            *last_text = Arc::from(merged_text);
-        } else {
-            edits.push((index_byte_range, replacement_text));
-        }
-    }
-
+    let hunks = hunks
+        .iter()
+        .filter(|hunk| hunk.secondary_status != DiffHunkSecondaryStatus::HasSecondaryHunk)
+        .collect::<Vec<_>>();
+    let overlap = |hunk: &DiffHunk, staged: &InternalDiffHunk| {
+        ranges_overlap(&hunk.diff_base_byte_range, &staged.diff_base_byte_range)
+    };
+    let edits = staged_hunks
+        .iter()
+        .filter(|staged| hunks.iter().any(|hunk| overlap(hunk, staged)))
+        .map(|staged| {
+            let text = head_text.chunks_in_range(staged.diff_base_byte_range.clone()).collect::<String>();
+            (staged.buffer_range.to_offset(index), Arc::from(text))
+        })
+        .collect();
+    let pending = hunks
+        .iter()
+        .filter(|hunk| staged_hunks.iter().any(|staged| overlap(hunk, staged)))
+        .map(|hunk| {
+            PendingHunk::new(hunk.buffer_range.clone(), hunk.diff_base_byte_range.clone(), version.clone(), sense)
+        })
+        .collect();
     (Some(edits), pending)
+}
+
+/// An empty range, where lines were only added, overlaps the ones it touches.
+const fn ranges_overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
+    if a.start == a.end || b.start == b.end {
+        a.start <= b.end && b.start <= a.end
+    } else {
+        a.start < b.end && b.start < a.end
+    }
 }
 
 fn compute_hunks(
@@ -1609,7 +1548,6 @@ impl BufferDiff {
                     return None;
                 }
                 let edited_base_text = this.base_text_buffer.update(cx, |base_text_buffer, cx| {
-                    base_text_buffer.set_line_ending(base_text_diff.line_ending, cx);
                     assert!(base_text_buffer.version() == base_text_diff.base_version);
                     base_text_buffer.snapshot_with_edits(base_text_diff.edits, cx)
                 });
@@ -1716,13 +1654,15 @@ mod tests {
         let buffer = text::Buffer::new(BufferId::new(1).unwrap(), buffer);
         let buffer = buffer.snapshot();
         let base = |text: Option<&str>| text.map(|text| (Arc::from(text), Rope::from(text)));
+        let uncommitted_hunks = compute_hunks(base(head), buffer, None);
         let unstaged_hunks = compute_hunks(base(index), buffer, None);
         let unstaged_ranges = unstaged_hunks.iter().map(|hunk| hunk.buffer_range.to_point(buffer)).collect::<Vec<_>>();
-        let hunks = compute_hunks(base(head), buffer, None)
+        let hunks = uncommitted_hunks
             .iter()
             .map(|hunk| {
                 let range = hunk.buffer_range.to_point(buffer);
                 DiffHunk {
+                    // A partial overlap is not told apart from staged here; only an equal range is skipped.
                     secondary_status: if unstaged_ranges.contains(&range) {
                         DiffHunkSecondaryStatus::HasSecondaryHunk
                     } else {
@@ -1737,9 +1677,15 @@ mod tests {
             })
             .filter(|hunk| rows.contains(&hunk.range.start.row))
             .collect::<Vec<_>>();
-        let (head, index) = (head.map(Rope::from), index.map(Rope::from));
-        let (edits, _) = compute_unstage_edits(head.as_ref(), index.as_ref(), &unstaged_hunks, &hunks, buffer);
-        let mut index = index.map_or_default(|index| index.to_string());
+        let snapshot = |text: &str| text::Buffer::new(BufferId::new(2).unwrap(), text);
+        let (head, index) = (head.map(snapshot), index.map(snapshot));
+        let (edits, _) = compute_unstage_edits(
+            head.as_ref().map(text::Buffer::snapshot),
+            index.as_ref().map(text::Buffer::snapshot),
+            &hunks,
+            buffer,
+        );
+        let mut index = index.map_or_default(|index| index.text());
         for (range, text) in edits?.into_iter().rev() {
             index.replace_range(range, &text);
         }
@@ -1761,6 +1707,81 @@ mod tests {
         let edited = "new\na\nB\nc\nD\ne\n";
         let index = "a\nb\nc\nD\ne\n";
         assert_eq!(unstage(Some(head), Some(index), edited, 0..9).as_deref(), Some(head));
+    }
+
+    #[test]
+    fn compute_unstage_edits_covers_a_wider_unstaged_hunk() {
+        let head = "a\nb\nc\nd\ne\n";
+        let (index, edited) = ("a\nB\nC\nD\ne\n", "a\nB2\nc\nD2\ne\n");
+        assert_eq!(unstage(Some(head), Some(index), edited, 0..9).as_deref(), Some(head));
+        // The unstaged hunk spans both, so one can't be unstaged without the other.
+        assert_eq!(unstage(Some(head), Some(index), edited, 1..2).as_deref(), Some(head));
+        assert_eq!(unstage(Some(head), Some(index), edited, 3..4).as_deref(), Some(head));
+    }
+
+    #[test]
+    fn compute_unstage_edits_takes_adjacent_staged_lines_along() {
+        // "C" is only in the index: HEAD and the index differ in one hunk there.
+        let head = "a\nb\nc\nd\ne\n";
+        assert_eq!(unstage(Some(head), Some("a\nB\nC\nd\ne\n"), "a\nB\nc\nd\ne\n", 1..2).as_deref(), Some(head));
+    }
+
+    #[test]
+    fn compute_unstage_edits_leaves_an_unstaged_hunk() {
+        let head = "a\nb\nc\nd\ne\n";
+        assert_eq!(unstage(Some(head), Some(head), "a\nB\nc\nd\ne\n", 0..9).as_deref(), Some(head));
+    }
+
+    #[test]
+    fn ranges_overlap_works() {
+        assert!(ranges_overlap(&(0..2), &(1..3)));
+        assert!(!ranges_overlap(&(0..2), &(2..3)));
+        assert!(ranges_overlap(&(0..2), &(2..2)));
+        assert!(ranges_overlap(&(2..2), &(2..2)));
+        assert!(!ranges_overlap(&(0..2), &(3..3)));
+    }
+
+    #[test]
+    fn compute_unstage_edits_joins_touching_deletions() {
+        // "b" is staged as "B b", and the worktree drops the second line.
+        assert_eq!(unstage(Some("a\nb\nc\n"), Some("a\nB\nb\nc\n"), "a\nB\nc\n", 0..9).as_deref(), Some("a\nb\nc\n"));
+    }
+
+    /// HEAD has one line per state; each may be changed, deleted or followed by a new one in the index and the
+    /// worktree. Unstaging any hunk must neither lose nor repeat a HEAD line that is in the index.
+    #[test]
+    fn compute_unstage_edits_keeps_head_lines() {
+        const LINES: u32 = 3;
+        const STATES: usize = 4;
+        let render = |states: usize, tag: &str| {
+            let line = |line: u32| match states / STATES.pow(line) % STATES {
+                0 => format!("{line}\n"),
+                1 => format!("{line}{tag}\n"),
+                2 => String::new(),
+                _ => format!("{line}\n{line}{tag}\n"),
+            };
+            (0..LINES).map(line).collect::<String>()
+        };
+        let head = render(0, "");
+        let combinations = STATES.pow(LINES);
+        for index_states in 0..combinations {
+            let index = render(index_states, "s");
+            // The worktree has its own changes ("w") or ones that are staged ("s").
+            for (worktree_states, tag) in (0..combinations).flat_map(|states| [(states, "w"), (states, "s")]) {
+                let worktree = render(worktree_states, tag);
+                for rows in [0..9, 0..1, 1..2, 2..3, 3..4] {
+                    let unstaged = unstage(Some(&head), Some(&index), &worktree, rows.clone()).unwrap();
+                    for line in head.lines() {
+                        let count = unstaged.lines().filter(|unstaged| *unstaged == line).count();
+                        let is_staged = index.lines().any(|staged| staged == line);
+                        assert!(
+                            count == 1 || (count == 0 && !is_staged),
+                            "{line:?} {rows:?}\nindex: {index:?}\nworktree: {worktree:?}\nunstaged: {unstaged:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -518,9 +518,11 @@
   selection. Both use the shared `ui::utils::highlight_contrast` helpers (APCA
   itself lives in `theme::contrast`), so
   anything else that paints text highlights should go through them too.
-- Line endings are always LF: new files start as LF and every file is
-  converted to LF on format/save. There is no line-ending setting, selector or
-  status bar indicator.
+- A file keeps its line endings, CRLF included, whatever a formatter returns;
+  new files are LF. Converting is left to git (`core.autocrlf`,
+  `.gitattributes`). The first line decides for the whole file, so a save makes
+  mixed ones uniform. There is no line-ending setting, selector or status bar
+  indicator.
 - LSP on-type formatting (e.g. after Enter) is requested inside the edit's
   transaction, before auto-indent lands at its end: the position is kept as a
   right-biased anchor and resolved when the request is built, so the server
