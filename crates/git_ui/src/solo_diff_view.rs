@@ -387,31 +387,15 @@ impl SoloDiffView {
         let Some(commit) = &self.commit else {
             return;
         };
-        if let Some(range) = commit.range.clone() {
-            // lint: expect(module_cycle) a commit diff opens its file diffs, which lead back to it
-            crate::commit_view::CommitView::open_range(
-                commit.sha.to_string(),
-                range,
-                self.repository.downgrade(),
-                self.workspace.clone(),
-                Some((self.repo_path.clone(), false)),
-                None,
-                window,
-                cx,
-            );
-        } else {
-            // lint: expect(module_cycle) a commit diff opens its file diffs, which lead back to it
-            crate::commit_view::CommitView::open_at_file(
-                commit.sha.to_string(),
-                self.repository.downgrade(),
-                self.workspace.clone(),
-                self.repo_path.clone(),
-                false,
-                None,
-                window,
-                cx,
-            );
-        }
+        crate::open_in_commit_diff(
+            commit.sha.to_string(),
+            commit.range.clone(),
+            &self.repository,
+            self.workspace.clone(),
+            self.repo_path.clone(),
+            window,
+            cx,
+        );
     }
 
     fn button_states(&self, cx: &App) -> SoloDiffButtonStates {

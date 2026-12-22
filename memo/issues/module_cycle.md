@@ -1,7 +1,7 @@
 # Module cycles
 
 `cargo lint` rule `module_cycle`: sibling modules must not use each other in a circle. The sets below still do; each
-was silenced by marking the cheapest uses to cut with `// lint: expect(module_cycle)`, 728 lines in total. To work on
+was silenced by marking the cheapest uses to cut with `// lint: expect(module_cycle)`, 670 lines in total. To work on
 one, remove its markers and run `cargo lint`, which then prints the shortest circle.
 
 Most are one type whose `impl` is split across files that call each other (`Editor`, `GitPanel`, `Workspace`), or core
@@ -59,19 +59,6 @@ Cutting those needs the shared entry points in `editor.rs` or events in place of
 | `split` | `split_editor_view` | 5 | `SplitEditorView`, `new`, `SplitEditorState` |
 | `workspace_actions` | `navigation` | 1 | `open_locations_in_multibuffer` |
 | `workspace_actions` | `selection` | 1 | `change_selections` |
-
-## `git_ui`
-
-5 modules, 3 uses marked on 24 lines.
-
-Modules: `diff_multibuffer`, `git_panel`, `project_diff`.
-
-The panel opens and drives the three diff views, and they ask the panel for its selection, staging state, remote
-button and buffer header controls. Cutting either direction needs actions or events in place of the direct calls.
-
-| From | To | Lines | Items |
-| --- | --- | --- | --- |
-| `git_panel` | `project_diff` | 12 | `ProjectDiff`, `Diff`, `DeployBranchDiff`, `deploy_at`, `autoscroll`, `move_to_entry` |
 
 ## `gpui`
 

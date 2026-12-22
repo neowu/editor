@@ -116,6 +116,9 @@
   Restore File or Delete File. Reveal (`workspace::RevealInProjectPanel`,
   cmd-shift-e) shows for one file or folder that exists on disk. Ignore shows only for folders or when every selected file is
   untracked (`is_untracked`, not `is_created`, which includes staged adds).
+- `git::FileHistory` opens a history for each selected file that has commits; a
+  folder stands for its changed files. With no such file and at most one
+  selected, it acts on the active editor's file.
 - Changes menu, also the Stage All split-button dropdown: Stage All, Unstage
   All | Stash All, Stash Tracked, Stash Pop, View Stash | Discard Changes to
   Staged Files, Delete Untracked Files. The discard targets tracked files with

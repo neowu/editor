@@ -5,11 +5,9 @@ use actions::git_panel::PreviousEntry;
 use actions::git_panel::ToggleFocus;
 use git::RepoPath;
 use gpui::Context;
-use gpui::Entity;
 use gpui::ScrollStrategy;
 use gpui::Window;
 use project::ProjectPath;
-use project::git_store::Repository;
 use rustc_hash::FxHashSet;
 
 use super::CollapseSelectedEntry;
@@ -19,8 +17,6 @@ use super::GitPanel;
 use super::GitPanelViewMode;
 use super::SelectionTargetKind;
 use crate::file_list::GitStatusEntry;
-// lint: expect(module_cycle)
-use crate::project_diff::ProjectDiff;
 
 /// The identity a row contributes to the multi-selection: files select by
 /// repo path, directories select as a unit covering their descendants.
@@ -74,15 +70,6 @@ impl MarkedDirectoryCoverage {
 }
 
 impl GitPanel {
-    pub(crate) fn selected_file_history_target(&self) -> Option<(Entity<Repository>, RepoPath)> {
-        let entry = self.get_selected_entry()?.status_entry()?;
-        let repository = self.active_repository.clone()?;
-        if entry.status.is_created() {
-            return None;
-        }
-        Some((repository, entry.repo_path.clone()))
-    }
-
     pub(crate) fn entry_by_path(&self, path: &RepoPath) -> Option<usize> {
         self.entry_index_by_path.get(path).copied()
     }
@@ -551,21 +538,11 @@ impl GitPanel {
 
     /// Show diff view at selected entry, only if the diff view is open.
     fn move_diff_to_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
-        (|| {
-            let workspace = self.workspace.upgrade()?;
-            let selected_index = self.selected_entry?;
-            let entry = self.entries.get(selected_index)?.status_entry()?;
-
-            // lint: expect(module_cycle)
-            if let Some(project_diff) = workspace.read(cx).item_of_type::<ProjectDiff>(cx) {
-                project_diff.update(cx, |project_diff, cx| {
-                    // lint: expect(module_cycle)
-                    project_diff.move_to_entry(entry, window, cx);
-                });
-            }
-
-            Some(())
-        })();
+        if let Some(workspace) = self.workspace.upgrade()
+            && let Some(entry) = self.get_selected_entry().and_then(GitListEntry::status_entry)
+        {
+            crate::move_project_diff_to_entry(&workspace, entry, window, cx);
+        }
     }
 
     pub(super) fn first_entry(&mut self, _: &FirstEntry, window: &mut Window, cx: &mut Context<Self>) {
@@ -606,7 +583,7 @@ impl GitPanel {
         }
     }
 
-    fn get_selected_entry(&self) -> Option<&GitListEntry> {
+    pub(super) fn get_selected_entry(&self) -> Option<&GitListEntry> {
         let i = self.selected_entry?;
         self.entries.get(i)
     }

@@ -8,8 +8,10 @@ use editor::Editor;
 use exception::Exception;
 use exception::exception;
 use git::Oid;
+use git::RepoPath;
 use git::repository::Branch;
 use git::repository::CommitDetails;
+use git::repository::LogSource;
 use git::repository::RebaseAction;
 use git::repository::Upstream;
 use git::repository::UpstreamTracking;
@@ -47,6 +49,7 @@ use gpui::rems;
 use icons::SvgIcon;
 use notifications::status_toast::StatusToast;
 use project::git_store::Repository;
+use project::git_store::RepositoryId;
 use project_diff::ProjectDiff;
 use time::OffsetDateTime;
 use ui::ButtonCommon as _;
@@ -78,6 +81,7 @@ use ui::Tooltip;
 use ui::h_flex;
 use ui::rems_from_px;
 use ui::v_flex;
+use workspace::Item as _;
 use workspace::ModalView;
 use workspace::OpenMode;
 use workspace::Toast;
@@ -87,6 +91,7 @@ use workspace::notifications::DetachAndPromptErr as _;
 use workspace::notifications::NotificationId;
 use workspace::notifications::NotifyTaskExt as _;
 
+use crate::commit_details_panel::CommitRange;
 use crate::commit_view::CommitView;
 use crate::file_list::GitStatusEntry;
 use crate::git_panel::GitPanel;
@@ -324,6 +329,68 @@ fn open_file_diff(
         SoloDiffView::open_or_focus(entry, repository, workspace.clone(), window, cx)
             .detach_and_notify_err(workspace, window, cx);
     });
+}
+
+/// Shows `entry` in the project diff, or focuses the diff when it is already there.
+/// Returns whether the diff took the focus.
+fn show_in_project_diff(
+    workspace: &Entity<Workspace>,
+    repository: &Entity<Repository>,
+    entry: &GitStatusEntry,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if let Some(project_diff) = workspace.read(cx).active_item_as::<ProjectDiff>(cx)
+        && let Some(project_path) = project_diff.read(cx).active_project_path(cx)
+        && Some(&entry.repo_path) == repository.read(cx).project_path_to_repo_path(&project_path, cx).as_ref()
+    {
+        project_diff.focus_handle(cx).focus(window, cx);
+        project_diff.update(cx, |project_diff, cx| project_diff.autoscroll(cx));
+        return true;
+    }
+    workspace.update(cx, |workspace, cx| ProjectDiff::deploy_at(workspace, Some(entry.clone()), window, cx));
+    false
+}
+
+/// Does nothing when no project diff is open.
+fn move_project_diff_to_entry(
+    workspace: &Entity<Workspace>,
+    entry: &GitStatusEntry,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(project_diff) = workspace.read(cx).item_of_type::<ProjectDiff>(cx) {
+        project_diff.update(cx, |project_diff, cx| project_diff.move_to_entry(entry, window, cx));
+    }
+}
+
+fn open_file_history(
+    workspace: &mut Workspace,
+    repository_id: RepositoryId,
+    repo_path: RepoPath,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let git_store = workspace.project().read(cx).git_store().clone();
+    git_graph::open_or_reuse_graph(workspace, repository_id, git_store, LogSource::Path(repo_path), None, window, cx);
+}
+
+/// Opens the diff of commit `sha`, or of `range` ending at it, scrolled to `repo_path`.
+fn open_in_commit_diff(
+    sha: String,
+    range: Option<CommitRange>,
+    repository: &Entity<Repository>,
+    workspace: WeakEntity<Workspace>,
+    repo_path: RepoPath,
+    window: &Window,
+    cx: &App,
+) {
+    let repository = repository.downgrade();
+    if let Some(range) = range {
+        CommitView::open_range(sha, range, repository, workspace, Some((repo_path, false)), None, window, cx);
+    } else {
+        CommitView::open_at_file(sha, repository, workspace, repo_path, false, None, window, cx);
+    }
 }
 
 fn file_diff_entry(workspace: &Workspace, cx: &App) -> Option<(GitStatusEntry, Entity<Repository>)> {

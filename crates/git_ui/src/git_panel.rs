@@ -31,7 +31,6 @@ use exception::Exception;
 use git::RepoPath;
 use git::repository::GitAccess;
 use git::repository::GitCommitTemplate;
-use git::repository::LogSource;
 use git::stash::GitStash;
 use git::status::DiffStat;
 use git::status::StageStatus;
@@ -79,7 +78,6 @@ use ui::ContextMenu;
 use ui::PopoverMenuHandle;
 use ui::font;
 use ui::v_flex;
-use workspace::Item as _;
 use workspace::Workspace;
 use workspace::WorkspaceActions;
 use workspace::dock::DockPosition;
@@ -90,11 +88,7 @@ use workspace::notifications::NotifyTaskExt as _;
 use worktree::ProjectEntryId;
 
 use crate::file_list::GitStatusEntry;
-// lint: expect(module_cycle) the graph shows the panel's remote button
-use crate::git_graph;
 use crate::git_panel_view_options::GitPanelViewOptions;
-// lint: expect(module_cycle)
-use crate::project_diff::ProjectDiff;
 use crate::solo_diff_view::SoloDiffView;
 
 mod commit;
@@ -648,33 +642,15 @@ impl GitPanel {
             self.toggle_directory(&dir_entry.path, window, cx);
             return;
         }
-        (|| {
-            let selected_index = self.selected_entry?;
-            let entry = self.entries.get(selected_index)?.status_entry()?;
-            let workspace = self.workspace.upgrade()?;
-            let git_repo = self.active_repository.as_ref()?;
-
-            // lint: expect(module_cycle)
-            if let Some(project_diff) = workspace.read(cx).active_item_as::<ProjectDiff>(cx)
-                && let Some(project_path) = project_diff.read(cx).active_project_path(cx)
-                && Some(&entry.repo_path) == git_repo.read(cx).project_path_to_repo_path(&project_path, cx).as_ref()
-            {
-                project_diff.focus_handle(cx).focus(window, cx);
-                // lint: expect(module_cycle)
-                project_diff.update(cx, |project_diff, cx| project_diff.autoscroll(cx));
-                return None;
-            }
-
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    // lint: expect(module_cycle)
-                    ProjectDiff::deploy_at(workspace, Some(entry.clone()), window, cx);
-                })
-                .ok();
+        let Some(entry) = self.get_selected_entry().and_then(GitListEntry::status_entry) else {
+            return;
+        };
+        let (Some(workspace), Some(repository)) = (self.workspace.upgrade(), &self.active_repository) else {
+            return;
+        };
+        if !crate::show_in_project_diff(&workspace, repository, entry, window, cx) {
             self.focus_handle.focus(window, cx);
-
-            Some(())
-        })();
+        }
     }
 
     fn open_solo_diff(&mut self, _: &actions::menu::SecondaryConfirm, window: &mut Window, cx: &mut Context<Self>) {
@@ -712,53 +688,24 @@ impl GitPanel {
 
     fn view_file_history(&mut self, _: &actions::git::FileHistory, window: &mut Window, cx: &mut Context<Self>) {
         let entries = self.effective_status_entries();
-        let git_store = self.project.read(cx).git_store().clone();
-        if entries.len() <= 1 {
-            // Without a selection the workspace opens the active editor's file.
-            let Some((repository, repo_path)) = self.selected_file_history_target() else {
-                cx.propagate();
-                return;
-            };
-            let repository_id = repository.read(cx).id;
-            if let Err(error) = self.workspace.update(cx, |workspace, cx| {
-                // lint: expect(module_cycle)
-                git_graph::open_or_reuse_graph(
-                    workspace,
-                    repository_id,
-                    git_store,
-                    LogSource::Path(repo_path),
-                    None,
-                    window,
-                    cx,
-                );
-            }) {
-                log::error!("{error:#}");
-            }
-            return;
-        }
-        let Some(repository) = self.active_repository.as_ref() else {
+        let paths = paths_with_history(&entries);
+        let Some(repository) = &self.active_repository else {
+            cx.propagate();
             return;
         };
+        // Without a file that has history the workspace opens the active editor's file.
+        if entries.len() <= 1 && paths.is_empty() {
+            cx.propagate();
+            return;
+        }
         let repository_id = repository.read(cx).id;
         if let Err(error) = self.workspace.update(cx, |workspace, cx| {
-            for entry in entries {
-                if !entry.status.is_created() {
-                    // lint: expect(module_cycle)
-                    git_graph::open_or_reuse_graph(
-                        workspace,
-                        repository_id,
-                        git_store.clone(),
-                        LogSource::Path(entry.repo_path),
-                        None,
-                        window,
-                        cx,
-                    );
-                }
+            for path in paths {
+                crate::open_file_history(workspace, repository_id, path, window, cx);
             }
         }) {
             log::error!("{error:#}");
         }
-        cx.stop_propagation();
     }
 
     fn copy_path(&mut self, _: &CopyPath, _: &mut Window, cx: &mut Context<Self>) {
@@ -1131,6 +1078,11 @@ impl GitPanel {
     }
 }
 
+/// A created file has no commits yet, so no history to open.
+fn paths_with_history(entries: &[GitStatusEntry]) -> Vec<RepoPath> {
+    entries.iter().filter(|entry| !entry.status.is_created()).map(|entry| entry.repo_path.clone()).collect()
+}
+
 impl Focusable for GitPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1231,5 +1183,37 @@ fn git_commit_editor_style(font_size: Pixels) -> EditorStyle {
         },
         syntax: theme::theme().syntax(),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use git::RepoPath;
+    use git::status::FileStatus;
+    use git::status::StatusCode;
+    use git::status::TrackedStatus;
+
+    use super::GitStatusEntry;
+    use super::paths_with_history;
+
+    #[test]
+    fn paths_with_history_leaves_out_created_files() {
+        let entry = |path: &str, status: FileStatus| GitStatusEntry {
+            repo_path: RepoPath::new(path).unwrap(),
+            status,
+            staging: status.staging(),
+            diff_stat: None,
+        };
+        let tracked =
+            |index_status, worktree_status| FileStatus::Tracked(TrackedStatus { index_status, worktree_status });
+        let modified = entry("src/modified.rs", tracked(StatusCode::Unmodified, StatusCode::Modified));
+        let deleted = entry("src/deleted.rs", tracked(StatusCode::Unmodified, StatusCode::Deleted));
+        let untracked = entry("src/untracked.rs", FileStatus::Untracked);
+        let added = entry("src/added.rs", tracked(StatusCode::Added, StatusCode::Unmodified));
+
+        let expected = vec![modified.repo_path.clone(), deleted.repo_path.clone()];
+        assert_eq!(paths_with_history(&[modified, untracked.clone(), deleted, added.clone()]), expected);
+        assert!(paths_with_history(&[untracked, added]).is_empty());
+        assert!(paths_with_history(&[]).is_empty());
     }
 }
