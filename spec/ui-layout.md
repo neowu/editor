@@ -169,8 +169,8 @@ changes to GPUI's clipping. Theme: see `theme.md`.
 
 ## Previews
 
-- Only Markdown has a preview. It goes through `workspace::preview`: the
-  preview crate sets the one `PreviewProvider` (tooltip, how to open), since
+- Only Markdown has a preview. It goes through `workspace::PreviewProvider`:
+  the preview crate sets the one provider (tooltip, how to open), since
   `workspace` can't depend on it. `preview::OpenPreview` (`cmd-shift-v`),
   `OpenPreviewToTheSide`, the tab bar button and the "Open Preview" menu
   entries all use it. A pane handles them only while its active item has a
@@ -353,6 +353,9 @@ changes to GPUI's clipping. Theme: see `theme.md`.
   already the active item, where it is the place left.
 - `workspace::GoBack` / `GoForward` are bound only to `cmd-[` / `cmd-]` and
   work anywhere in the window; their buttons are only in the window header.
+  The header buttons and the mouse's back/forward buttons over a pane dispatch
+  these actions. `pane::GoToOlderTag` / `GoToNewerTag` walk the same history
+  and also work anywhere in the window.
   The terminal panel keeps its own panes and history.
 
 ## Docks

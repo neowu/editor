@@ -1,12 +1,10 @@
 use gpui::AnyView;
 use gpui::App;
 use gpui::Context;
-use gpui::Div;
 use gpui::Entity;
 use gpui::EntityId;
 use gpui::EventEmitter;
 use gpui::FluentBuilder as _;
-use gpui::Global;
 use gpui::InteractiveElement as _;
 use gpui::IntoElement;
 use gpui::ParentElement as _;
@@ -19,14 +17,6 @@ use ui::h_flex;
 use ui::v_flex;
 
 use crate::ItemHandle;
-
-pub struct PaneSearchBarCallbacks {
-    pub setup_search_bar: fn(&Entity<Toolbar>, &mut Window, &mut App),
-    // lint: expect(module_cycle)
-    pub wrap_div_with_search_actions: fn(Div, Entity<crate::Pane>) -> Div,
-}
-
-impl Global for PaneSearchBarCallbacks {}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ToolbarItemEvent {

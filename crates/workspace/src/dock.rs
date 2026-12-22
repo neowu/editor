@@ -365,7 +365,6 @@ impl Dock {
                     workspace.zoomed_position = None;
                 }
                 cx.emit(Event::ZoomChanged);
-                // lint: expect(module_cycle)
                 workspace.dismiss_zoomed_items_to_reveal(Some(position), window, cx);
             }
         })

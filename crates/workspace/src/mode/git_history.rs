@@ -75,7 +75,6 @@ impl Workspace {
                         .pr(CARD_GAP)
                         .flex()
                         .flex_col()
-                        // lint: expect(module_cycle)
                         .child(self.render_sidebar_header())
                         .child(
                             div()
@@ -263,7 +262,7 @@ impl Workspace {
         }
         self.active_git_history_pane = pane.clone();
         if self.mode == WorkspaceMode::GitHistory {
-            self.status_bar.update(cx, |status_bar, cx| status_bar.set_active_pane(pane, window, cx));
+            self.show_in_status_bar(pane, window, cx);
         }
         self.notify_mode(WorkspaceMode::GitHistory, cx);
     }
@@ -307,13 +306,11 @@ impl Workspace {
             pane::Event::ZoomIn => self.zoom_git_history_pane(Some(pane), cx),
             pane::Event::ZoomOut => self.zoom_git_history_pane(None, cx),
             pane::Event::Focus => {
-                // lint: expect(module_cycle)
                 self.content_pane_focused(pane, window, cx);
                 self.set_active_git_history_pane(pane, window, cx);
                 self.switch_mode(WorkspaceMode::GitHistory, cx);
             }
             pane::Event::RemovedItem { item } => {
-                // lint: expect(module_cycle)
                 self.forget_item_pane(item.item_id(), pane);
                 self.notify_mode(WorkspaceMode::GitHistory, cx);
             }

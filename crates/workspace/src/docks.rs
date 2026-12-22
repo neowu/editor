@@ -182,11 +182,6 @@ impl Workspace {
     /// dock is hidden, and closes the dock after the last one.
     pub(crate) fn cycle_dock(&mut self, dock_side: DockPosition, window: &mut Window, cx: &mut Context<Self>) {
         if !self.mode.has_docks() {
-            // Git History has its sidebar where the left dock is.
-            if self.mode == WorkspaceMode::GitHistory && dock_side == DockPosition::Left {
-                // lint: expect(module_cycle)
-                self.toggle_git_history_sidebar_focus(window, cx);
-            }
             return;
         }
         let dock = self.dock_at_position(dock_side).clone();
@@ -346,46 +341,6 @@ impl Workspace {
 
     pub fn panel<T: Panel>(&self, cx: &App) -> Option<Entity<T>> {
         self.all_docks().iter().find_map(|dock| dock.read(cx).panel::<T>())
-    }
-
-    pub(super) fn dismiss_zoomed_items_to_reveal(
-        &mut self,
-        dock_to_reveal: Option<DockPosition>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // If a center pane is zoomed, unzoom it.
-        for pane in &self.panes {
-            if pane != &self.active_pane || dock_to_reveal.is_some() {
-                pane.update(cx, |pane, cx| pane.set_zoomed(false, cx));
-            }
-        }
-
-        // If another dock is zoomed, hide it.
-        let mut focus_center = false;
-        for dock in self.all_docks() {
-            dock.update(cx, |dock, cx| {
-                if Some(dock.position()) != dock_to_reveal
-                    && let Some(panel) = dock.active_panel()
-                    && panel.is_zoomed(window, cx)
-                {
-                    focus_center |= panel.panel_focus_handle(cx).contains_focused(window, cx);
-                    dock.set_open(false, window, cx);
-                }
-            });
-        }
-
-        if focus_center {
-            self.active_pane.update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx));
-        }
-
-        if self.zoomed_position != dock_to_reveal {
-            self.zoomed = None;
-            self.zoomed_position = None;
-            cx.emit(Event::ZoomChanged);
-        }
-
-        cx.notify();
     }
 
     fn handle_panel_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {

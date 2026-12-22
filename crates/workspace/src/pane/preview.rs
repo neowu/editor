@@ -10,10 +10,10 @@ use ui::ButtonCommon as _;
 use ui::Clickable as _;
 use ui::Tooltip;
 
-use crate::ItemHandle;
-use crate::Pane;
+use super::Pane;
+use super::top_row_icon_button;
 use crate::Workspace;
-use crate::pane;
+use crate::item::ItemHandle;
 
 /// The file preview, set by the crate that renders it (Markdown).
 pub struct PreviewProvider {
@@ -23,7 +23,7 @@ pub struct PreviewProvider {
     pub open: OpenPreviewFn,
 }
 
-pub type OpenPreviewFn = fn(&mut Workspace, &dyn ItemHandle, Entity<Pane>, bool, &mut Window, &mut Context<Workspace>);
+type OpenPreviewFn = fn(&mut Workspace, &dyn ItemHandle, Entity<Pane>, bool, &mut Window, &mut Context<Workspace>);
 
 impl Global for PreviewProvider {}
 
@@ -34,11 +34,11 @@ fn find_provider<'a>(item: &dyn ItemHandle, cx: &'a App) -> Option<(&'a PreviewP
 
 /// Whether `item` has a preview. Panes only handle the preview actions then,
 /// so menus can check `Window::is_action_available`.
-pub(crate) fn has_preview(item: &dyn ItemHandle, cx: &App) -> bool {
+pub(super) fn has_preview(item: &dyn ItemHandle, cx: &App) -> bool {
     find_provider(item, cx).is_some()
 }
 
-pub(crate) fn open_preview(
+pub(super) fn open_preview(
     workspace: &mut Workspace,
     item: &dyn ItemHandle,
     pane: Entity<Pane>,
@@ -54,12 +54,11 @@ pub(crate) fn open_preview(
 
 /// The tab bar's eye button for an item that has a preview; Option-click opens
 /// it in a split.
-pub(crate) fn render_tab_bar_preview_button(pane: &Pane, cx: &App) -> Option<AnyElement> {
+pub(super) fn render_tab_bar_preview_button(pane: &Pane, cx: &Context<Pane>) -> Option<AnyElement> {
     let item = pane.active_item()?;
     let (_, label) = find_provider(item.as_ref(), cx)?;
-    let workspace = pane.workspace.clone();
     Some(
-        pane::top_row_icon_button("toggle-preview", icons::EYE)
+        top_row_icon_button("toggle-preview", icons::EYE)
             .tooltip(move |_window, cx| {
                 Tooltip::with_meta(
                     label,
@@ -68,16 +67,9 @@ pub(crate) fn render_tab_bar_preview_button(pane: &Pane, cx: &App) -> Option<Any
                     cx,
                 )
             })
-            .on_click(move |_, window, cx| {
-                let to_the_side = window.modifiers().alt;
-                workspace
-                    .update(cx, |workspace, cx| {
-                        if let Some(pane) = workspace.pane_for(item.as_ref()) {
-                            open_preview(workspace, item.as_ref(), pane, to_the_side, window, cx);
-                        }
-                    })
-                    .ok();
-            })
+            .on_click(cx.listener(move |pane, _, window, cx| {
+                pane.open_preview(item.boxed_clone(), window.modifiers().alt, window, cx);
+            }))
             .into_any_element(),
     )
 }

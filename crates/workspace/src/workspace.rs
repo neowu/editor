@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::hash_map;
 use std::mem;
 use std::path::PathBuf;
 use std::process::ExitStatus;
@@ -17,6 +18,8 @@ use actions::pane::ActivatePreviousItem;
 use actions::pane::CloseActiveItem;
 use actions::pane::CloseAllItems;
 use actions::pane::CloseOtherItems;
+use actions::pane::GoToNewerTag;
+use actions::pane::GoToOlderTag;
 use actions::pane::ReopenClosedItem;
 use actions::pane::SaveIntent;
 use actions::pane::SplitDirection;
@@ -128,6 +131,7 @@ use notifications::DetachAndPromptErr as _;
 use notifications::Notifications;
 use notifications::dismiss_app_notification;
 use notifications::simple_message_notification::MessageNotification;
+use path::rel_path::RelPath;
 use project::DirectoryLister;
 use project::Project;
 use project::ProjectPath;
@@ -138,20 +142,25 @@ use task::SpawnInTerminal;
 use ui::font;
 use ui::h_flex;
 use ui::utils::TRAFFIC_LIGHT_POSITION;
+use worktree::ProjectEntryId;
 use worktree::Worktree;
+use worktree::WorktreeSettings;
 
 use crate::docks::adjust_active_dock_size_by_px;
 use crate::docks::adjust_open_docks_size_by_px;
 use crate::docks::px_with_ui_font_fallback;
 use crate::item::ItemAttention;
 use crate::item::ItemBufferKind;
+use crate::item_registry::ProjectItemRegistry;
 use crate::mode::DockMotion;
 use crate::mode::GIT_HISTORY_SIDEBAR_WIDTH;
 use crate::mode::ModeView;
 use crate::mode::TerminalLayout;
+use crate::mode::WindowHeader;
 use crate::mode::is_dragged_terminal;
 use crate::notifications::NotificationId;
 use crate::open::prompt_and_open_paths;
+use crate::pane::WorkspaceItemBuilder;
 use crate::serialization::flush_windows_serialization_on_quit;
 use crate::serialization::open_items;
 
@@ -160,6 +169,7 @@ mod docks;
 pub mod invalid_item_view;
 pub mod item;
 mod item_registry;
+mod language_server_prompt;
 mod modal_layer;
 mod mode;
 mod navigation_history;
@@ -171,14 +181,12 @@ mod pane_management;
 mod pane_motion;
 pub mod path_link;
 mod persistence;
-pub mod preview;
 pub mod searchable;
 mod serialization;
 mod status_bar;
 pub mod tasks;
 mod toast_layer;
 mod toolbar;
-mod window_header;
 mod workspace_error;
 
 pub use dock::Panel;
@@ -208,10 +216,12 @@ pub use pane::NavHistory;
 pub use pane::NavigationEntry;
 pub(crate) use pane::NavigationMode;
 pub use pane::Pane;
+pub use pane::PaneSearchBarCallbacks;
 pub use pane::SelectedEntry;
 pub use pane::TOP_ROW_BUTTON_SIZE;
 pub(crate) use pane::TagNavigationMode;
 pub use pane::move_item;
+pub use pane::preview::PreviewProvider;
 pub use pane::render_tab_bar_pane_buttons;
 pub(crate) use pane::set_editor_tab_bar_buttons;
 pub use pane::top_row_icon_button;
@@ -237,7 +247,6 @@ pub use status_bar::status_item_color;
 pub use toast_layer::ToastAction;
 pub(crate) use toast_layer::ToastLayer;
 pub use toast_layer::ToastView;
-pub use toolbar::PaneSearchBarCallbacks;
 pub use toolbar::Toolbar;
 pub use toolbar::ToolbarItemEvent;
 pub use toolbar::ToolbarItemLocation;
@@ -538,7 +547,7 @@ pub struct Workspace {
     /// The most pressing [`ItemAttention`] of the terminal mode terminals, refreshed likewise.
     terminal_attention: Option<ItemAttention>,
     terminal_mode_view: Entity<ModeView>,
-    window_header: Entity<window_header::WindowHeader>,
+    window_header: Entity<WindowHeader>,
 
     status_bar: Entity<StatusBar>,
     pub(crate) modal_layer: Entity<ModalLayer>,
@@ -735,7 +744,7 @@ impl Workspace {
         });
         let git_history_view = cx.new(|cx| ModeView::new(&workspace, WorkspaceMode::GitHistory, &[], cx));
         let terminal_mode_view = cx.new(|cx| ModeView::new(&workspace, WorkspaceMode::Terminal, &[], cx));
-        let window_header = cx.new(|cx| window_header::WindowHeader::new(&workspace, &left_dock, &project, cx));
+        let window_header = cx.new(|cx| WindowHeader::new(&workspace, &left_dock, &project, cx));
 
         cx.observe_window_activation(window, Self::on_window_activation_changed).detach();
         cx.observe_window_bounds(window, |_, _, cx| cx.notify()).detach();
@@ -963,6 +972,72 @@ impl Workspace {
     /// something is zoomed, so the zoomed view extends down to the window edge.
     fn status_bar_visible(&self, cx: &App) -> bool {
         status_bar_shown(self.mode, self.has_zoomed(self.mode, cx))
+    }
+
+    /// Shows the state of `pane`'s active item in the status bar.
+    fn show_in_status_bar(&self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        self.status_bar.update(cx, |status_bar, cx| status_bar.set_active_pane(pane, window, cx));
+    }
+
+    /// Focus moved into the content pane `pane`. Coming from another content
+    /// pane, records where the user was there, so going back returns to it.
+    fn content_pane_focused(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = mem::replace(&mut self.last_content_pane, pane.downgrade());
+        if previous.entity_id() != pane.entity_id()
+            && let Some(item) = previous.upgrade().and_then(|previous| previous.read(cx).active_item())
+        {
+            item.deactivated(window, cx);
+        }
+    }
+
+    /// Drops `item_id`'s pane once it is removed from `pane`, unless it has
+    /// moved to another pane since. The item can outlive its tab.
+    fn forget_item_pane(&mut self, item_id: EntityId, pane: &Entity<Pane>) {
+        if let hash_map::Entry::Occupied(entry) = self.panes_by_item.entry(item_id)
+            && entry.get().entity_id() == pane.entity_id()
+        {
+            entry.remove();
+        }
+    }
+
+    fn dismiss_zoomed_items_to_reveal(
+        &mut self,
+        dock_to_reveal: Option<DockPosition>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // If a center pane is zoomed, unzoom it.
+        for pane in &self.panes {
+            if pane != &self.active_pane || dock_to_reveal.is_some() {
+                pane.update(cx, |pane, cx| pane.set_zoomed(false, cx));
+            }
+        }
+
+        // If another dock is zoomed, hide it.
+        let mut focus_center = false;
+        for dock in self.all_docks() {
+            dock.update(cx, |dock, cx| {
+                if Some(dock.position()) != dock_to_reveal
+                    && let Some(panel) = dock.active_panel()
+                    && panel.is_zoomed(window, cx)
+                {
+                    focus_center |= panel.panel_focus_handle(cx).contains_focused(window, cx);
+                    dock.set_open(false, window, cx);
+                }
+            });
+        }
+
+        if focus_center {
+            self.active_pane.update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx));
+        }
+
+        if self.zoomed_position != dock_to_reveal {
+            self.zoomed = None;
+            self.zoomed_position = None;
+            cx.emit(Event::ZoomChanged);
+        }
+
+        cx.notify();
     }
 
     pub const fn mode(&self) -> WorkspaceMode {
@@ -1458,6 +1533,38 @@ impl Workspace {
         self.update_window_title(window, cx);
     }
 
+    fn is_deleted_history_path(&self, path: &ProjectPath, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        project
+            .get_open_buffer(path, cx)
+            .is_some_and(|buffer| buffer.read(cx).file().is_some_and(|file| file.disk_state().is_deleted()))
+            && project
+                .worktree_for_id(path.worktree_id, cx)
+                .is_some_and(|worktree| Self::history_path_is_removed(worktree.read(cx), &path.path))
+    }
+
+    /// Whether `path` is gone from the worktree, as opposed to excluded or inside a directory that isn't loaded.
+    fn history_path_is_removed(worktree: &Worktree, path: &RelPath) -> bool {
+        let settings = WorktreeSettings::get();
+        worktree.entry_for_path(path).is_none()
+            && !settings.is_path_excluded(path)
+            && !path
+                .ancestors()
+                .skip(1)
+                .find_map(|ancestor| worktree.entry_for_path(ancestor))
+                .is_some_and(|entry| entry.kind.is_unloaded())
+    }
+
+    fn load_path(
+        &self,
+        path: &ProjectPath,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<(Option<ProjectEntryId>, WorkspaceItemBuilder), Exception>> {
+        let registry = cx.default_global::<ProjectItemRegistry>().clone();
+        registry.open_path(self.project(), path, window, cx)
+    }
+
     /// Only the window's root may, so a replaced but still-alive workspace can't clobber its
     /// successor's title.
     fn owns_window_chrome(&self, window: &Window) -> bool {
@@ -1646,6 +1753,24 @@ impl Workspace {
             })
             .detach();
         });
+        t.add(|workspace, _: &GoToOlderTag, window, cx| {
+            let task = workspace.navigate_tag_history(TagNavigationMode::Older, window, cx);
+            cx.spawn(async move |_, _| {
+                if let Err(error) = task.await {
+                    log::error!("{error:#}");
+                }
+            })
+            .detach();
+        });
+        t.add(|workspace, _: &GoToNewerTag, window, cx| {
+            let task = workspace.navigate_tag_history(TagNavigationMode::Newer, window, cx);
+            cx.spawn(async move |_, _| {
+                if let Err(error) = task.await {
+                    log::error!("{error:#}");
+                }
+            })
+            .detach();
+        });
         t.add(Self::close_window);
         t.add(Self::close_inactive_items_and_panes);
         t.add(Self::close_all_items_and_panes);
@@ -1749,7 +1874,12 @@ impl Workspace {
             workspace.toggle_dock(DockPosition::Right, window, cx);
         });
         t.add(|workspace: &mut Workspace, _: &CycleLeftDock, window, cx| {
-            workspace.cycle_dock(DockPosition::Left, window, cx);
+            // Git History has its sidebar where the left dock is.
+            if workspace.mode == WorkspaceMode::GitHistory {
+                workspace.toggle_git_history_sidebar_focus(window, cx);
+            } else {
+                workspace.cycle_dock(DockPosition::Left, window, cx);
+            }
         });
         t.add(|workspace: &mut Workspace, _: &CycleRightDock, window, cx| {
             workspace.cycle_dock(DockPosition::Right, window, cx);

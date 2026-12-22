@@ -1,5 +1,4 @@
 use std::cmp;
-use std::collections::hash_map;
 use std::sync::Arc;
 
 use actions::pane::SplitDirection;
@@ -220,7 +219,6 @@ impl Workspace {
     fn handle_pane_focused(&mut self, pane: Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
         // Terminal panel panes come through here too, but aren't content panes.
         if self.panes.contains(&pane) {
-            // lint: expect(module_cycle)
             self.content_pane_focused(&pane, window, cx);
         }
         self.switch_mode(WorkspaceMode::Editor, cx);
@@ -228,9 +226,7 @@ impl Workspace {
 
         // This is explicitly hoisted out of the following check for pane identity as
         // terminal panel panes are not registered as a center panes.
-        self.status_bar.update(cx, |status_bar, cx| {
-            status_bar.set_active_pane(&pane, window, cx);
-        });
+        self.show_in_status_bar(&pane, window, cx);
         if self.active_pane != pane {
             self.set_active_pane(&pane, window, cx);
         }
@@ -338,7 +334,6 @@ impl Workspace {
                 serialize_workspace = false;
             }
             pane::Event::RemovedItem { item } => {
-                // lint: expect(module_cycle)
                 if item.project_path(cx).is_some_and(|path| self.is_deleted_history_path(&path, cx)) {
                     pane.update(cx, |pane, _| pane.nav_history_mut().remove_item(item.item_id()));
                 }
@@ -520,16 +515,6 @@ impl Workspace {
 
     pub fn pane_for(&self, handle: &dyn ItemHandle) -> Option<Entity<Pane>> {
         self.pane_for_item_id(handle.item_id())
-    }
-
-    /// Drops `item_id`'s pane once it is removed from `pane`, unless it has
-    /// moved to another pane since. The item can outlive its tab.
-    pub(crate) fn forget_item_pane(&mut self, item_id: EntityId, pane: &Entity<Pane>) {
-        if let hash_map::Entry::Occupied(entry) = self.panes_by_item.entry(item_id)
-            && entry.get().entity_id() == pane.entity_id()
-        {
-            entry.remove();
-        }
     }
 
     pub fn pane_for_item_id(&self, item_id: EntityId) -> Option<Entity<Pane>> {

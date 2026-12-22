@@ -26,6 +26,7 @@ use crate::item::ItemHandle;
 use crate::item::ProjectItem;
 use crate::item::SerializableItem;
 use crate::item::SerializableItemHandle;
+use crate::pane::WorkspaceItemBuilder;
 
 type BuildProjectItemFn = fn(AnyEntity, Entity<Project>, Option<&Pane>, &mut Window, &mut App) -> Box<dyn ItemHandle>;
 
@@ -111,9 +112,6 @@ impl ProjectItemRegistry {
         open_project_item
     }
 }
-
-pub(super) type WorkspaceItemBuilder =
-    Box<dyn FnOnce(&mut Pane, &mut Window, &mut Context<Pane>) -> Box<dyn ItemHandle>>;
 
 impl Global for ProjectItemRegistry {}
 

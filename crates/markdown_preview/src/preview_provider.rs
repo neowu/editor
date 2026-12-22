@@ -2,7 +2,7 @@ use editor::Editor;
 use gpui::App;
 use gpui::Entity;
 use workspace::ItemHandle;
-use workspace::preview::PreviewProvider;
+use workspace::PreviewProvider;
 
 use crate::markdown_preview_view::MarkdownPreviewView;
 

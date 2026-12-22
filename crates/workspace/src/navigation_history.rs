@@ -1,5 +1,4 @@
 use std::collections::hash_map;
-use std::mem;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,14 +12,11 @@ use gpui::EntityId;
 use gpui::Task;
 use gpui::Window;
 use language::WorktreeId;
-use path::rel_path::RelPath;
 use project::ProjectPath;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use worktree::PathChange;
 use worktree::UpdatedEntriesSet;
-use worktree::Worktree;
-use worktree::WorktreeSettings;
 
 use super::MAX_RECENT_SELECTIONS;
 use super::NavHistory;
@@ -139,28 +135,6 @@ impl Workspace {
         self.persisted_recent_navigation_history.clear();
         self.last_active_project_path = None;
         self.serialize_workspace(window, cx);
-    }
-
-    pub(super) fn is_deleted_history_path(&self, path: &ProjectPath, cx: &App) -> bool {
-        let project = self.project.read(cx);
-        project
-            .get_open_buffer(path, cx)
-            .is_some_and(|buffer| buffer.read(cx).file().is_some_and(|file| file.disk_state().is_deleted()))
-            && project
-                .worktree_for_id(path.worktree_id, cx)
-                .is_some_and(|worktree| Workspace::history_path_is_removed(worktree.read(cx), &path.path))
-    }
-
-    /// Whether `path` is gone from the worktree, as opposed to excluded or inside a directory that isn't loaded.
-    fn history_path_is_removed(worktree: &Worktree, path: &RelPath) -> bool {
-        let settings = WorktreeSettings::get();
-        worktree.entry_for_path(path).is_none()
-            && !settings.is_path_excluded(path)
-            && !path
-                .ancestors()
-                .skip(1)
-                .find_map(|ancestor| worktree.entry_for_path(ancestor))
-                .is_some_and(|entry| entry.kind.is_unloaded())
     }
 
     pub(super) fn remove_deleted_navigation_history(
@@ -418,25 +392,6 @@ impl Workspace {
                 self.set_active_pane(pane, window, cx);
             }
         }
-    }
-
-    /// Focus moved into the content pane `pane`. Coming from another content
-    /// pane, records where the user was there, so going back returns to it.
-    pub(super) fn content_pane_focused(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = mem::replace(&mut self.last_content_pane, pane.downgrade());
-        if previous.entity_id() != pane.entity_id()
-            && let Some(item) = previous.upgrade().and_then(|previous| previous.read(cx).active_item())
-        {
-            item.deactivated(window, cx);
-        }
-    }
-
-    pub(crate) fn can_go_back(&self) -> bool {
-        self.nav_history.can_go_back()
-    }
-
-    pub(crate) fn can_go_forward(&self) -> bool {
-        self.nav_history.can_go_forward()
     }
 
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Workspace>) -> Task<Result<(), Exception>> {

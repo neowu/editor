@@ -91,8 +91,8 @@ impl WindowHeaderState {
     fn of(workspace: &Workspace, project: &Entity<Project>, cx: &App) -> WindowHeaderState {
         WindowHeaderState {
             in_tab_bar: workspace.window_header_in_tab_bar(cx),
-            can_go_back: workspace.can_go_back(),
-            can_go_forward: workspace.can_go_forward(),
+            can_go_back: workspace.nav_history.can_go_back(),
+            can_go_forward: workspace.nav_history.can_go_forward(),
             mode: workspace.mode(),
             has_repository: project.read(cx).active_repository(cx).is_some(),
             has_terminal_mode: workspace.supports_terminal_mode(cx),
@@ -185,7 +185,7 @@ impl Render for WindowHeader {
                         let modes = switchable_modes(self.shown.has_repository, self.shown.has_terminal_mode);
                         this.when(modes.len() > 1, |this| this.child(render_mode_switch(self.shown, &modes)))
                     })
-                    .child(render_nav_buttons(&self.workspace, self.shown)),
+                    .child(render_nav_buttons(self.shown)),
             )
             .into_any_element()
     }
@@ -193,44 +193,15 @@ impl Render for WindowHeader {
 
 /// Go Back / Go Forward over the workspace's one history, which spans every
 /// pane in both modes.
-fn render_nav_buttons(workspace: &WeakEntity<Workspace>, state: WindowHeaderState) -> impl IntoElement {
-    let back_workspace = workspace.clone();
+fn render_nav_buttons(state: WindowHeaderState) -> impl IntoElement {
     let go_back = top_row_icon_button("go-back", icons::ARROW_LEFT)
         .disabled(!state.can_go_back)
         .tooltip(|_window, cx| Tooltip::for_action("Go Back", &GoBack, cx))
-        .on_click(move |_, window, cx| {
-            let result = back_workspace.update(cx, |workspace, cx| {
-                let task = workspace.go_back(window, cx);
-                cx.spawn(async move |_, _| {
-                    if let Err(error) = task.await {
-                        log::error!("{error:#}");
-                    }
-                })
-                .detach();
-            });
-            if let Err(error) = result {
-                log::error!("{error:#}");
-            }
-        });
-
-    let forward_workspace = workspace.clone();
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(GoBack), cx));
     let go_forward = top_row_icon_button("go-forward", icons::ARROW_RIGHT)
         .disabled(!state.can_go_forward)
         .tooltip(|_window, cx| Tooltip::for_action("Go Forward", &GoForward, cx))
-        .on_click(move |_, window, cx| {
-            let result = forward_workspace.update(cx, |workspace, cx| {
-                let task = workspace.go_forward(window, cx);
-                cx.spawn(async move |_, _| {
-                    if let Err(error) = task.await {
-                        log::error!("{error:#}");
-                    }
-                })
-                .detach();
-            });
-            if let Err(error) = result {
-                log::error!("{error:#}");
-            }
-        });
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(GoForward), cx));
 
     h_flex().gap_1().child(go_back).child(go_forward)
 }
@@ -312,12 +283,6 @@ impl Workspace {
             WorkspaceMode::GitHistory => self.git_history_side_card(cx).is_none(),
             WorkspaceMode::Terminal => false,
         }
-    }
-
-    /// Moves the window and is as high as a top-row tab bar with its gap, so sidebar content
-    /// lines up with the cards.
-    pub(crate) fn render_sidebar_header(&self) -> impl IntoElement {
-        window_drag_area(div().id("sidebar-header")).flex_none().w_full().h(CARD_GAP + Tab::container_height())
     }
 
     /// Drawn over the mode's content rather than inside the sidebar, so a narrow sidebar doesn't

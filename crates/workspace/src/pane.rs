@@ -23,8 +23,6 @@ use actions::pane::CloseActiveItem;
 use actions::pane::CloseAllItems;
 use actions::pane::CloseMultibufferItems;
 use actions::pane::CloseOtherItems;
-use actions::pane::GoToNewerTag;
-use actions::pane::GoToOlderTag;
 use actions::pane::JoinAll;
 use actions::pane::JoinIntoNext;
 use actions::pane::RevealInProjectPanel;
@@ -43,6 +41,8 @@ use actions::pane::UnpinAllTabs;
 use actions::workspace::CloseWindow;
 use actions::workspace::CopyPath;
 use actions::workspace::CopyRelativePath;
+use actions::workspace::GoBack;
+use actions::workspace::GoForward;
 use actions::workspace::NewFile;
 use actions::workspace::Open;
 use actions::workspace::OpenInTerminal;
@@ -73,6 +73,7 @@ use gpui::FluentBuilder as _;
 use gpui::FocusHandle;
 use gpui::FocusOutEvent;
 use gpui::Focusable;
+use gpui::Global;
 use gpui::InteractiveElement as _;
 use gpui::IntoElement;
 use gpui::KeyContext;
@@ -153,12 +154,21 @@ use crate::item::SaveOptions;
 use crate::item::TabContentParams;
 use crate::item::TabTooltipContent;
 use crate::item::WeakItemHandle;
-// lint: expect(module_cycle)
-use crate::item_registry::WorkspaceItemBuilder;
 use crate::notifications::NotifyResultExt as _;
-// lint: expect(module_cycle)
-use crate::preview;
 use crate::toolbar::Toolbar;
+
+pub(super) mod preview;
+
+/// Builds the item of an opened path in the pane that will hold it.
+pub(crate) type WorkspaceItemBuilder =
+    Box<dyn FnOnce(&mut Pane, &mut Window, &mut Context<Pane>) -> Box<dyn ItemHandle>>;
+
+pub struct PaneSearchBarCallbacks {
+    pub setup_search_bar: fn(&Entity<Toolbar>, &mut Window, &mut App),
+    pub wrap_div_with_search_actions: fn(Div, Entity<Pane>) -> Div,
+}
+
+impl Global for PaneSearchBarCallbacks {}
 
 /// A selected entry in e.g. project panel.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -290,7 +300,7 @@ pub struct Pane {
     last_focus_handle_by_item: FxHashMap<EntityId, WeakFocusHandle>,
     nav_history: NavHistory,
     toolbar: Entity<Toolbar>,
-    pub(crate) workspace: WeakEntity<Workspace>,
+    workspace: WeakEntity<Workspace>,
     project: WeakEntity<Project>,
     drag_split_direction: Option<SplitDirection>,
     can_drop_predicate: Option<Arc<dyn Fn(&dyn Any, &mut Window, &mut App) -> bool>>,
@@ -646,40 +656,6 @@ impl Pane {
         self.nav_history.enable();
     }
 
-    fn go_to_older_tag(&mut self, _: &GoToOlderTag, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(workspace) = self.workspace.upgrade() {
-            window.defer(cx, move |window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    // lint: expect(module_cycle)
-                    let task = workspace.navigate_tag_history(TagNavigationMode::Older, window, cx);
-                    cx.spawn(async move |_, _| {
-                        if let Err(error) = task.await {
-                            log::error!("{error:#}");
-                        }
-                    })
-                    .detach();
-                });
-            });
-        }
-    }
-
-    fn go_to_newer_tag(&mut self, _: &GoToNewerTag, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(workspace) = self.workspace.upgrade() {
-            window.defer(cx, move |window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    // lint: expect(module_cycle)
-                    let task = workspace.navigate_tag_history(TagNavigationMode::Newer, window, cx);
-                    cx.spawn(async move |_, _| {
-                        if let Err(error) = task.await {
-                            log::error!("{error:#}");
-                        }
-                    })
-                    .detach();
-                });
-            });
-        }
-    }
-
     const fn preview_item_id(&self) -> Option<EntityId> {
         self.preview_item_id
     }
@@ -758,7 +734,6 @@ impl Pane {
         suggested_position: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        // lint: expect(module_cycle)
         build_item: WorkspaceItemBuilder,
     ) -> Box<dyn ItemHandle> {
         let mut existing_item = None;
@@ -1207,14 +1182,10 @@ impl Pane {
             cx.defer_in(window, move |this, window, cx| {
                 this.workspace
                     .update(cx, |workspace, cx| {
-                        // lint: expect(module_cycle)
-                        let panes = workspace.center.panes();
-                        let pane_with_unpinned_tab = panes.iter().find(|pane| {
-                            if **pane == &current_pane {
-                                return false;
-                            }
-                            pane.read(cx).has_unpinned_tabs()
-                        });
+                        let pane_with_unpinned_tab = workspace
+                            .panes
+                            .iter()
+                            .find(|pane| **pane != current_pane && pane.read(cx).has_unpinned_tabs());
                         if let Some(pane) = pane_with_unpinned_tab {
                             pane.update(cx, |pane, cx| pane.activate_unpinned_tab(window, cx));
                         }
@@ -1826,7 +1797,6 @@ impl Pane {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    // lint: expect(module_cycle)
                     preview::open_preview(workspace, item.as_ref(), pane, to_the_side, window, cx);
                 })
                 .ok();
@@ -1885,14 +1855,7 @@ impl Pane {
         let pane = cx.entity();
 
         window.defer(cx, move |window, cx| {
-            let Ok(status_bar) = workspace.read_with(cx, |workspace, _| workspace.status_bar.clone()) else {
-                return;
-            };
-
-            status_bar.update(cx, move |status_bar, cx| {
-                // lint: expect(module_cycle)
-                status_bar.set_active_pane(&pane, window, cx);
-            });
+            workspace.update(cx, |workspace, cx| workspace.show_in_status_bar(&pane, window, cx)).ok();
         });
     }
 
@@ -2184,7 +2147,6 @@ impl Pane {
             let pane = pane.clone();
             let menu_context = menu_context.clone();
             let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-            // lint: expect(module_cycle)
             let has_preview = preview::has_preview(item_handle.as_ref(), cx);
             let item_handle = item_handle.boxed_clone();
             ContextMenu::build(window, cx, move |mut menu, window, cx| {
@@ -2717,7 +2679,6 @@ impl Pane {
                     if is_directory {
                         return;
                     }
-                    // lint: expect(module_cycle)
                     let load_path_task = workspace.load_path(&project_path, window, cx);
                     cx.spawn_in(window, async move |workspace, cx| {
                         if let Some((project_entry_id, build_item)) =
@@ -2821,7 +2782,6 @@ pub fn top_row_icon_button(id: impl Into<ElementId>, icon: SvgIcon) -> IconButto
 /// Zoom stays rightmost, so a hidden preview button doesn't move it. No split buttons: panes
 /// split by dragging a tab to an edge.
 pub fn render_tab_bar_pane_buttons(pane: &Pane, cx: &mut Context<Pane>) -> Vec<AnyElement> {
-    // lint: expect(module_cycle)
     let mut buttons: Vec<AnyElement> = preview::render_tab_bar_preview_button(pane, cx).into_iter().collect();
     buttons.push(render_tab_bar_zoom_button(pane, cx));
     buttons
@@ -2979,8 +2939,6 @@ fn add_actions(t: &mut ActionTable<Pane>) {
     t.add(Pane::toggle_zoom);
     t.add(Pane::zoom_in);
     t.add(Pane::zoom_out);
-    t.add(Pane::go_to_older_tag);
-    t.add(Pane::go_to_newer_tag);
     t.add(|pane, action: &ActivateItem, window, cx| {
         pane.activate_item(action.0.min(pane.items.len().saturating_sub(1)), true, true, window, cx);
     });
@@ -3076,7 +3034,6 @@ impl Render for Pane {
             return div().track_focus(&self.focus_handle(cx));
         }
 
-        // lint: expect(module_cycle)
         self.has_preview = self.active_item().is_some_and(|item| preview::has_preview(item.as_ref(), cx));
 
         v_flex()
@@ -3198,44 +3155,12 @@ impl Render for Pane {
                     content.into_any_element()
                 }
             })
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|pane, _, window, cx| {
-                    if let Some(workspace) = pane.workspace.upgrade() {
-                        window.defer(cx, move |window, cx| {
-                            workspace.update(cx, |workspace, cx| {
-                                // lint: expect(module_cycle)
-                                let task = workspace.go_back(window, cx);
-                                cx.spawn(async move |_, _| {
-                                    if let Err(error) = task.await {
-                                        log::error!("{error:#}");
-                                    }
-                                })
-                                .detach();
-                            });
-                        });
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Forward),
-                cx.listener(|pane, _, window, cx| {
-                    if let Some(workspace) = pane.workspace.upgrade() {
-                        window.defer(cx, move |window, cx| {
-                            workspace.update(cx, |workspace, cx| {
-                                // lint: expect(module_cycle)
-                                let task = workspace.go_forward(window, cx);
-                                cx.spawn(async move |_, _| {
-                                    if let Err(error) = task.await {
-                                        log::error!("{error:#}");
-                                    }
-                                })
-                                .detach();
-                            });
-                        });
-                    }
-                }),
-            )
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), |_, window, cx| {
+                window.dispatch_action(Box::new(GoBack), cx);
+            })
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), |_, window, cx| {
+                window.dispatch_action(Box::new(GoForward), cx);
+            })
     }
 }
 

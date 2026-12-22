@@ -7,6 +7,7 @@ use gpui::Context;
 use gpui::Div;
 use gpui::Entity;
 use gpui::FluentBuilder as _;
+use gpui::InteractiveElement as _;
 use gpui::IntoElement;
 use gpui::ParentElement as _;
 use gpui::Render;
@@ -14,7 +15,9 @@ use gpui::Styled as _;
 use gpui::WeakEntity;
 use gpui::Window;
 use gpui::div;
+use ui::Tab;
 use ui::utils::CARD_GAP;
+use ui::utils::window_drag_area;
 
 use crate::Pane;
 use crate::Workspace;
@@ -24,6 +27,7 @@ use crate::dock::Dock;
 mod editor;
 mod git_history;
 mod terminal;
+mod window_header;
 
 pub(crate) use editor::DockMotion;
 pub(crate) use git_history::GIT_HISTORY_SIDEBAR_WIDTH;
@@ -31,6 +35,7 @@ pub(crate) use terminal::TerminalLayout;
 pub use terminal::TerminalModeDelegate;
 pub(crate) use terminal::is_dragged_terminal;
 pub use terminal::set_terminal_mode_delegate;
+pub(crate) use window_header::WindowHeader;
 
 /// Everything above the status bar. Only the shown mode's view is drawn, cached, so a mode is laid
 /// out only while shown and chrome redraws reuse it.
@@ -78,10 +83,8 @@ impl Workspace {
     /// What fills the window above the status bar in `mode`, rendered by that
     /// mode's [`ModeView`].
     fn render_mode(&self, mode: WorkspaceMode, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // lint: expect(module_cycle)
         self.assign_tab_bar_chrome(mode, window, cx);
         // The header over the sidebar is drawn last, over the panes beside it.
-        // lint: expect(module_cycle)
         let header_overlay = (!self.window_header_in_tab_bar(cx)).then(|| self.render_sidebar_header_overlay());
         match mode {
             WorkspaceMode::Editor => self.render_editor_mode(window, cx),
@@ -90,6 +93,12 @@ impl Workspace {
         }
         .children(header_overlay)
         .into_any_element()
+    }
+
+    /// Moves the window and is as high as a top-row tab bar with its gap, so sidebar content
+    /// lines up with the cards.
+    fn render_sidebar_header(&self) -> impl IntoElement {
+        window_drag_area(div().id("sidebar-header")).flex_none().w_full().h(CARD_GAP + Tab::container_height())
     }
 
     fn mode_container(&self, cx: &App) -> Div {
@@ -105,7 +114,7 @@ impl Workspace {
 
     /// The pane zoomed in `mode`. Editor mode can zoom a dock panel instead,
     /// which [`Workspace::has_zoomed`] also counts.
-    pub(crate) fn zoomed_pane(&self, mode: WorkspaceMode, cx: &App) -> Option<Entity<Pane>> {
+    fn zoomed_pane(&self, mode: WorkspaceMode, cx: &App) -> Option<Entity<Pane>> {
         match mode {
             WorkspaceMode::Editor => {
                 let view = self.zoomed.as_ref()?;

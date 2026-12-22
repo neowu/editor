@@ -7,11 +7,14 @@ use exception::exception;
 use gpui::App;
 use gpui::AppContext;
 use gpui::AsyncApp;
+use gpui::AsyncWindowContext;
 use gpui::Context;
 use gpui::Entity;
 use gpui::Task;
+use gpui::WeakEntity;
 use gpui::Window;
 use gpui::WindowHandle;
+use project::Project;
 use project::ProjectPath;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
@@ -23,6 +26,7 @@ use super::Workspace;
 use super::persistence;
 use super::restored_active_pane;
 use crate::item::ItemHandle;
+use crate::item_registry::SerializableItemRegistry;
 use crate::mode::TerminalLayout;
 use crate::pane_group::Member;
 use crate::pane_group::PaneAxis;
@@ -130,7 +134,7 @@ impl Workspace {
 
             // Traverse the splits tree and add to things
             if let Some((group, active_pane, items)) =
-                serialized_workspace.center_group.deserialize(&project, workspace.clone(), cx).await
+                restore_pane_group(serialized_workspace.center_group, &project, workspace.clone(), cx).await
             {
                 center_items = Some(items);
                 center_group = Some((group, active_pane));
@@ -329,6 +333,154 @@ pub async fn restore_workspace(
         .ok();
 
     Ok(window_handle)
+}
+
+/// Adds the group's panes and their items. A pane whose items all fail to restore is dropped, and
+/// a group left with one pane becomes that pane.
+async fn restore_pane_group(
+    group: SerializedPaneGroup,
+    project: &Entity<Project>,
+    workspace: WeakEntity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> Option<(Member, Option<Entity<Pane>>, Vec<Option<Box<dyn ItemHandle>>>)> {
+    match group {
+        SerializedPaneGroup::Group { axis, children, flexes } => {
+            let mut current_active_pane = None;
+            let mut members = Vec::new();
+            let mut items = Vec::new();
+            for child in children {
+                if let Some((new_member, active_pane, new_items)) =
+                    Box::pin(restore_pane_group(child, project, workspace.clone(), cx)).await
+                {
+                    members.push(new_member);
+                    items.extend(new_items);
+                    current_active_pane = current_active_pane.or(active_pane);
+                }
+            }
+
+            if members.is_empty() {
+                return None;
+            }
+
+            if members.len() == 1 {
+                return Some((members.remove(0), current_active_pane, items));
+            }
+
+            Some((Member::Axis(PaneAxis::load(axis, members, flexes)), current_active_pane, items))
+        }
+        SerializedPaneGroup::Pane(serialized_pane) => {
+            let pane = match workspace.update_in(cx, |workspace, window, cx| workspace.add_pane(window, cx).downgrade())
+            {
+                Ok(pane) => pane,
+                Err(error) => {
+                    log::error!("{error:#}");
+                    return None;
+                }
+            };
+            let new_items = match restore_pane_items(&serialized_pane, project, &pane, &workspace, cx)
+                .await
+                .map_err(|error| exception!(source = error, "Could not deserialize pane"))
+            {
+                Ok(new_items) => new_items,
+                Err(error) => {
+                    log::error!("{error:#}");
+                    return None;
+                }
+            };
+
+            let has_items = match pane.read_with(cx, |pane, _| pane.items_len() != 0) {
+                Ok(has_items) => has_items,
+                Err(error) => {
+                    log::error!("{error:#}");
+                    return None;
+                }
+            };
+            let pane = pane.upgrade()?;
+            if has_items {
+                if serialized_pane.zoomed {
+                    pane.update(cx, |pane, cx| pane.set_zoomed(true, cx));
+                }
+                Some((Member::Pane(pane.clone()), serialized_pane.active.then_some(pane), new_items))
+            } else {
+                if let Err(error) = workspace
+                    .update_in(cx, |workspace, window, cx| workspace.force_remove_pane(&pane, None, window, cx))
+                {
+                    log::error!("{error:#}");
+                }
+                None
+            }
+        }
+    }
+}
+
+async fn restore_pane_items(
+    serialized_pane: &SerializedPane,
+    project: &Entity<Project>,
+    pane: &WeakEntity<Pane>,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> Result<Vec<Option<Box<dyn ItemHandle>>>, Exception> {
+    let mut item_tasks = Vec::new();
+    let mut active_item_index = None;
+    let mut preview_item_index = None;
+    for (index, item) in serialized_pane.children.iter().enumerate() {
+        let project = project.clone();
+        item_tasks.push(pane.update_in(cx, |_, window, cx| {
+            SerializableItemRegistry::deserialize(
+                &item.kind,
+                project,
+                workspace.clone(),
+                item.state.clone(),
+                window,
+                cx,
+            )
+        })?);
+        if item.active {
+            active_item_index = Some(index);
+        }
+        if item.preview {
+            preview_item_index = Some(index);
+        }
+    }
+
+    let mut items = Vec::new();
+    for item_handle in futures::future::join_all(item_tasks).await {
+        let item_handle = match item_handle {
+            Ok(item_handle) => Some(item_handle),
+            Err(error) => {
+                log::error!("{error:#}");
+                None
+            }
+        };
+        items.push(item_handle.clone());
+
+        if let Some(item_handle) = item_handle {
+            pane.update_in(cx, |pane, window, cx| {
+                pane.add_item(item_handle.clone(), true, true, None, window, cx);
+            })?;
+        }
+    }
+
+    if let Some(active_item) = active_item_index.and_then(|index| items.get(index)?.clone()) {
+        pane.update_in(cx, |pane, window, cx| {
+            if let Some(index) = pane.index_for_item(active_item.as_ref()) {
+                pane.activate_item(index, false, false, window, cx);
+            }
+        })?;
+    }
+
+    if let Some(preview_item) = preview_item_index.and_then(|index| items.get(index)?.clone()) {
+        pane.update(cx, |pane, _| pane.set_preview_item_id(Some(preview_item.item_id())))?;
+    }
+
+    // `None` items failed to deserialize and were never added; counting them would pin
+    // unpinned tabs in their place.
+    let pinned_count = items.iter().take(serialized_pane.pinned_count).filter(|item| item.is_some()).count();
+    pane.update(cx, |pane, _| {
+        pane.set_pinned_count(pinned_count);
+    })?;
+
+    Ok::<_, Exception>(items)
 }
 
 fn build_serialized_pane_group(

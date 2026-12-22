@@ -39,8 +39,6 @@ use super::workspace_windows;
 use crate::item::ItemBufferKind;
 use crate::item::ItemHandle;
 use crate::item::ProjectItem;
-use crate::item_registry::ProjectItemRegistry;
-use crate::item_registry::WorkspaceItemBuilder;
 use crate::pane_group::Member;
 
 impl Workspace {
@@ -789,16 +787,6 @@ impl Workspace {
             })
             .map(|option| option.ok_or_else(|| exception!("pane was dropped")))?
         })
-    }
-
-    pub(super) fn load_path(
-        &self,
-        path: &ProjectPath,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Task<Result<(Option<ProjectEntryId>, WorkspaceItemBuilder), Exception>> {
-        let registry = cx.default_global::<ProjectItemRegistry>().clone();
-        registry.open_path(self.project(), path, window, cx)
     }
 
     fn find_project_item<T>(&self, pane: &Entity<Pane>, project_item: &Entity<T::Item>, cx: &App) -> Option<Entity<T>>
