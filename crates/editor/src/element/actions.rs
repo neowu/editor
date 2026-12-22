@@ -304,6 +304,7 @@ fn add_actions(t: &mut ActionTable<Editor>) {
     t.add(Editor::open_active_item_in_terminal);
     t.add(Editor::open_selections_in_multibuffer);
     t.add(Editor::reload_file);
+    t.add_if(Editor::can_convert_file_to_utf8, Editor::convert_file_to_utf8);
 
     let is_multibuffer = |editor: &Editor, cx: &App| editor.buffer_kind(cx) == ItemBufferKind::Multibuffer;
     t.add_if(is_multibuffer, Editor::expand_excerpts);

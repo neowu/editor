@@ -106,12 +106,22 @@ each an entity with its own event enum:
 - Everything is local: `Project::local` builds the stores. A buffer's
   `language::File` has a disk path (`as_local`) only for worktree files;
   git-backed files (commit blobs) have none.
-- Text is UTF-8 only once loaded: a file in any detected encoding (BOM,
-  UTF-16, legacy code pages) is decoded on load, and every write (save, index
-  text) is UTF-8 without a BOM. Nothing records the original encoding, so
-  saving a non-UTF-8 file converts it; there is no way to pick the encoding.
-  Project search decodes files the same way, so it finds the text a buffer
-  would show. It holds the whole file while matching.
+- Text is UTF-8, read and written; a UTF-8 BOM is dropped. Opening, reloading,
+  search and git all assume it and detect no encoding, so a UTF-8 file never
+  pays for the others. Bytes that are not UTF-8 show as `\u{FFFD}`, and only
+  they do: one bad byte does not change how the rest of the file reads.
+- Such a buffer is lossy (`Buffer::is_lossy`): read-only, and refused by every
+  save, since writing it back would destroy the file. UTF-16 counts as lossy
+  even where its bytes are valid UTF-8.
+- "Convert File to UTF-8" (offered only for a lossy buffer) is the one place
+  that detects an encoding. It replaces the buffer's text and makes it
+  editable; the file changes only when the user saves, so a wrong guess is
+  undone by a reload. UTF-8 with a few bad bytes keeps its `\u{FFFD}`.
+  Foundation does the detection: `file` reports GBK, Big5, EUC and Cyrillic
+  text all as ISO-8859-1, and a crate is not worth it for a rare case.
+- Project search finds the text a buffer would show, so the ASCII parts of a
+  Latin-1 or GBK file, and nothing in UTF-16. It holds the whole file while
+  matching.
 - A model a view shows (a `Buffer`, an `ImageItem`) implements
   `project::ProjectItem` (`try_open` from a `ProjectPath`). A model several
   views read is shared through a store: one `Buffer` per file. A model only

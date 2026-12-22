@@ -575,30 +575,25 @@ impl Parser {
         self.partial_utf8[old_bytes..old_bytes + to_copy].copy_from_slice(&bytes[..to_copy]);
         self.partial_utf8_len += to_copy;
 
+        // Only the first character: the bytes after it are still in `bytes`, for `advance_ground` to process.
+        let mut dispatch_first = |text: &str| {
+            let c = unsafe { text.chars().next().unwrap_unchecked() };
+            Self::ground_dispatch(performer, c.encode_utf8(&mut [0; 4]));
+            c.len_utf8()
+        };
+
         // Parse the unicode character.
         match str::from_utf8(&self.partial_utf8[..self.partial_utf8_len]) {
-            // If the entire buffer is valid, use the first character and continue parsing.
             Ok(parsed) => {
-                let c = unsafe { parsed.chars().next().unwrap_unchecked() };
-                performer.print(c);
-
                 self.partial_utf8_len = 0;
-                c.len_utf8() - old_bytes
+                dispatch_first(parsed) - old_bytes
             }
             Err(err) => {
                 let valid_bytes = err.valid_up_to();
-                // If we have any valid bytes, that means we partially copied another utf8 character into
-                // `partial_utf8`. Since we only care about the first character, we just ignore the rest.
                 if valid_bytes > 0 {
-                    let c = unsafe {
-                        let parsed = str::from_utf8_unchecked(&self.partial_utf8[..valid_bytes]);
-                        parsed.chars().next().unwrap_unchecked()
-                    };
-
-                    performer.print(c);
-
+                    let parsed = unsafe { str::from_utf8_unchecked(&self.partial_utf8[..valid_bytes]) };
                     self.partial_utf8_len = 0;
-                    return valid_bytes - old_bytes;
+                    return dispatch_first(parsed) - old_bytes;
                 }
 
                 match err.error_len() {
@@ -1221,6 +1216,23 @@ mod tests {
         assert_eq!(dispatcher.dispatched.len(), 2);
         assert_eq!(dispatcher.dispatched[0], Sequence::Print('ĸ'));
         assert_eq!(dispatcher.dispatched[1], Sequence::Print('🎉'));
+    }
+
+    #[test]
+    fn utf8_split_anywhere_dispatches_the_same() {
+        // The last has a C1 control, which is executed instead of printed, and an invalid byte.
+        for input in ["é à la".as_bytes(), "привет и мир".as_bytes(), "日本 🦀 é🦀".as_bytes(), b"\xC2\x8D\xC2a"]
+        {
+            let mut whole = Dispatcher::default();
+            Parser::default().advance(&mut whole, input);
+            for cut in 1..input.len() {
+                let mut split = Dispatcher::default();
+                let mut parser = Parser::default();
+                parser.advance(&mut split, &input[..cut]);
+                parser.advance(&mut split, &input[cut..]);
+                assert_eq!(split.dispatched, whole.dispatched, "{input:?} cut at {cut}");
+            }
+        }
     }
 
     #[test]

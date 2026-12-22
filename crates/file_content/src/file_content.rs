@@ -1,25 +1,26 @@
-//! Classifies file contents as text or binary and decodes text of any
-//! supported encoding into UTF-8, both whole and as a stream.
+//! Classifies file contents as text or binary and decodes them. Text is UTF-8: anything else shows replacement
+//! characters until [`convert_to_utf8`] detects its encoding.
 
+use std::borrow::Cow;
 use std::io;
 use std::io::Read;
+use std::ptr;
 
-use async_macos::yield_now;
-use chardetng::EncodingDetector;
-use chardetng::Iso2022JpDetection;
-use chardetng::Utf8Detection;
-use encoding_rs::CoderResult;
-use encoding_rs::Decoder;
-use encoding_rs::Encoding;
-use encoding_rs::UTF_16BE;
-use encoding_rs::UTF_16LE;
 use exception::Exception;
 use exception::exception;
+use objc2::rc::Retained;
+use objc2::rc::autoreleasepool;
+use objc2::runtime::AnyObject;
+use objc2_foundation::NSData;
+use objc2_foundation::NSDictionary;
+use objc2_foundation::NSNumber;
+use objc2_foundation::NSString;
+use objc2_foundation::NSStringEncodingDetectionAllowLossyKey;
 
 /// Number of leading bytes that [`analyze_byte_content`] inspects.
 const FILE_ANALYSIS_BYTES: usize = 1024;
 
-const DECODING_BLOCK_BYTES: usize = 64 * 1024;
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
 pub fn read_byte_header(reader: &mut dyn Read) -> io::Result<(Vec<u8>, bool)> {
     let mut header = vec![0; FILE_ANALYSIS_BYTES];
@@ -38,127 +39,104 @@ pub fn read_byte_header(reader: &mut dyn Read) -> io::Result<(Vec<u8>, bool)> {
     Ok((header, false))
 }
 
-/// Inspects the start of a file.
-/// Returns the BOM encoding, if any, and otherwise the [`ByteContent`] classification of the prefix.
-pub fn decode_byte_header(prefix: &[u8]) -> (Option<&'static Encoding>, ByteContent) {
-    if let Some((encoding, _bom_len)) = Encoding::for_bom(prefix) {
-        return (Some(encoding), ByteContent::Unknown);
-    }
-    (None, analyze_byte_content(prefix))
+#[derive(Debug, PartialEq, Eq)]
+pub struct DecodedText {
+    pub text: String,
+    /// The bytes are not UTF-8, so writing `text` back would lose content.
+    pub is_lossy: bool,
 }
 
-/// Decodes a whole file into UTF-8, detecting its encoding.
+/// Decodes a whole file as UTF-8, without its BOM.
 /// Fails when the bytes are classified as [`ByteContent::Binary`].
-pub fn decode_text(bytes: Vec<u8>) -> Result<String, Exception> {
-    let (bom_encoding, byte_content) = decode_byte_header(&bytes);
-    if let Some(encoding) = bom_encoding {
-        let (text, _) = encoding.decode_with_bom_removal(&bytes);
-        return Ok(text.into_owned());
-    }
-
-    if let Some(encoding) = byte_content.encoding() {
-        let (text, _, _) = encoding.decode(&bytes);
-        return Ok(text.into_owned());
-    }
-    if !(byte_content != ByteContent::Binary) {
+pub fn decode_text(bytes: Vec<u8>) -> Result<DecodedText, Exception> {
+    let content = analyze_byte_content(&bytes);
+    if content == ByteContent::Binary {
         return Err(exception!("Binary files cannot be decoded into text"));
     }
+    if bytes.starts_with(UTF8_BOM) {
+        let text = decode_utf8(strip_utf8_bom(&bytes));
+        return Ok(DecodedText { is_lossy: matches!(text, Cow::Owned(_)), text: text.into_owned() });
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => DecodedText { text, is_lossy: content.is_utf16() },
+        Err(error) => DecodedText { text: String::from_utf8_lossy(error.as_bytes()).into_owned(), is_lossy: true },
+    })
+}
 
-    match String::from_utf8(bytes) {
-        Ok(text) if !may_be_iso_2022_jp(&text) => Ok(text),
-        Ok(text) => Ok(decode_with_detected_encoding(text.as_bytes())),
-        Err(error) => Ok(decode_with_detected_encoding(error.as_bytes())),
+/// Owned only if `bytes` are not UTF-8.
+pub fn decode_utf8(bytes: &[u8]) -> Cow<'_, str> {
+    // Much faster than `from_utf8_lossy` on valid text.
+    str::from_utf8(bytes).map_or_else(|_| String::from_utf8_lossy(bytes), Cow::Borrowed)
+}
+
+pub fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes)
+}
+
+/// Length of the character at the end of `bytes` that needs more bytes to be complete.
+pub fn incomplete_utf8_suffix_len(bytes: &[u8]) -> usize {
+    (1..=bytes.len().min(3))
+        .find(|len| str::from_utf8(&bytes[bytes.len() - len..]).is_err_and(|error| error.error_len().is_none()))
+        .unwrap_or(0)
+}
+
+/// Decodes text of any encoding, which macOS guesses. Damaged UTF-8 keeps its replacement characters.
+pub fn convert_to_utf8(bytes: &[u8]) -> String {
+    match analyze_byte_content(bytes) {
+        ByteContent::Utf16Le => decode_utf16(bytes, true),
+        ByteContent::Utf16Be => decode_utf16(bytes, false),
+        ByteContent::Binary | ByteContent::Unknown => {
+            let detected = if is_mostly_utf8(bytes) { None } else { decode_detected_encoding(bytes) };
+            detected.unwrap_or_else(|| decode_utf8(strip_utf8_bom(bytes)).into_owned())
+        }
     }
 }
 
-/// ISO-2022-JP is also valid UTF-8, but switches character sets with `ESC $` or `ESC (`. Other escape
-/// sequences, such as the colors in a log, must not cost a detection pass over the whole file.
-fn may_be_iso_2022_jp(text: &str) -> bool {
-    text.match_indices('\x1b').any(|(index, _)| matches!(text.as_bytes().get(index + 1), Some(b'$' | b'(')))
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
+    let units = (0..).step_by(2).map_while(|offset| read_u16(bytes, offset, little_endian)).collect::<Vec<_>>();
+    let text = String::from_utf16_lossy(&units);
+    text.strip_prefix('\u{FEFF}').map(str::to_owned).unwrap_or(text)
 }
 
-pub async fn detect_encoding(reader: &mut (dyn Read + Send)) -> io::Result<&'static Encoding> {
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-    let mut block = vec![0; DECODING_BLOCK_BYTES];
-    let mut length = 0;
-    loop {
-        let read = match reader.read(&mut block[length..]) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        if read == 0 {
-            detector.feed(&block[..length], true);
-            return Ok(detector.guess(None, Utf8Detection::Allow));
-        }
-        length += read;
-        if length == block.len() {
-            detector.feed(&block, false);
-            yield_now().await;
-            length = 0;
-        }
+/// Legacy encodings hardly ever form valid multi-byte UTF-8, so a few bad bytes among it are damage.
+fn is_mostly_utf8(bytes: &[u8]) -> bool {
+    let mut valid = 0_usize;
+    let mut invalid = 0_usize;
+    for chunk in bytes.utf8_chunks() {
+        valid += chunk.valid().chars().filter(|character| !character.is_ascii()).count();
+        invalid += usize::from(!chunk.invalid().is_empty());
     }
+    valid > invalid
 }
 
-/// A [`Read`] adapter that transcodes its source into UTF-8 block by block, with bounded memory.
-pub struct DecodingReader<'a> {
-    inner: &'a mut (dyn Read + Send),
-    decoder: Decoder,
-    input: Vec<u8>,
-    output: Vec<u8>,
-    output_position: usize,
-    finished: bool,
-}
-
-impl<'a> DecodingReader<'a> {
-    pub fn new(inner: &'a mut (dyn Read + Send), encoding: &'static Encoding) -> Self {
-        Self {
-            inner,
-            decoder: encoding.new_decoder(),
-            input: vec![0; DECODING_BLOCK_BYTES],
-            output: Vec::new(),
-            output_position: 0,
-            finished: false,
+fn decode_detected_encoding(bytes: &[u8]) -> Option<String> {
+    autoreleasepool(|_| {
+        let data = NSData::with_bytes(bytes);
+        let allow_lossy = NSNumber::new_bool(false);
+        let mut text: Option<Retained<NSString>> = None;
+        // SAFETY: the option's value is the `NSNumber` its key asks for, and a null out-pointer is allowed.
+        unsafe {
+            let options = NSDictionary::<NSString, AnyObject>::from_slices(
+                &[NSStringEncodingDetectionAllowLossyKey],
+                &[allow_lossy.as_ref()],
+            );
+            NSString::stringEncodingForData_encodingOptions_convertedString_usedLossyConversion(
+                &data,
+                Some(&options),
+                Some(&mut text),
+                ptr::null_mut(),
+            );
         }
-    }
-
-    fn fill_output(&mut self) -> io::Result<()> {
-        self.output.clear();
-        self.output_position = 0;
-        let read = self.inner.read(&mut self.input)?;
-        self.finished = read == 0;
-        decode_block(&mut self.decoder, &self.input[..read], self.finished, &mut self.output)
-    }
-}
-
-impl Read for DecodingReader<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        while self.output_position == self.output.len() {
-            if self.finished {
-                return Ok(0);
-            }
-            match self.fill_output() {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                result => result?,
-            }
-        }
-
-        let available = &self.output[self.output_position..];
-        let count = available.len().min(buffer.len());
-        buffer[..count].copy_from_slice(&available[..count]);
-        self.output_position += count;
-        Ok(count)
-    }
+        text.map(|text| text.to_string())
+    })
 }
 
 /// Verdict of [`analyze_byte_content`] on a file prefix.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ByteContent {
-    /// UTF-16 little-endian text without a BOM.
+    /// UTF-16 little-endian text.
     Utf16Le,
-    /// UTF-16 big-endian text without a BOM.
+    /// UTF-16 big-endian text.
     Utf16Be,
     /// Not text; the file must not be decoded or searched.
     Binary,
@@ -167,20 +145,22 @@ pub enum ByteContent {
 }
 
 impl ByteContent {
-    /// The encoding this classification pins down, if any.
-    pub fn encoding(&self) -> Option<&'static Encoding> {
-        match self {
-            Self::Utf16Le => Some(UTF_16LE),
-            Self::Utf16Be => Some(UTF_16BE),
-            Self::Binary | Self::Unknown => None,
-        }
+    pub const fn is_utf16(&self) -> bool {
+        matches!(self, Self::Utf16Le | Self::Utf16Be)
     }
 }
 
-/// Prefers UTF-16 when many bytes are NUL, otherwise uses a text-likeness heuristic.
-fn analyze_byte_content(bytes: &[u8]) -> ByteContent {
-    if bytes.len() < 2 {
+/// Classifies a file by its start. Without a BOM, prefers UTF-16 when many bytes are NUL, otherwise uses a
+/// text-likeness heuristic.
+pub fn analyze_byte_content(bytes: &[u8]) -> ByteContent {
+    if bytes.len() < 2 || bytes.starts_with(UTF8_BOM) {
         return ByteContent::Unknown;
+    }
+    if bytes.starts_with(b"\xFF\xFE") {
+        return ByteContent::Utf16Le;
+    }
+    if bytes.starts_with(b"\xFE\xFF") {
+        return ByteContent::Utf16Be;
     }
 
     if has_binary_header(bytes, KNOWN_BINARY_HEADERS) {
@@ -245,28 +225,6 @@ fn analyze_byte_content(bytes: &[u8]) -> ByteContent {
     } else {
         ByteContent::Binary
     }
-}
-
-fn decode_block(decoder: &mut Decoder, block: &[u8], last: bool, output: &mut Vec<u8>) -> io::Result<()> {
-    let capacity = decoder
-        .max_utf8_buffer_length(block.len())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::OutOfMemory, "decoded block is too large"))?;
-    let start = output.len();
-    output.resize(start + capacity, 0);
-    let (result, consumed, written, _) = decoder.decode_to_utf8(block, &mut output[start..], last);
-    output.truncate(start + written);
-    if result != CoderResult::InputEmpty || consumed != block.len() {
-        return Err(io::Error::other("decoder did not consume the whole block"));
-    }
-    Ok(())
-}
-
-fn decode_with_detected_encoding(bytes: &[u8]) -> String {
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-    detector.feed(bytes, true);
-    let encoding = detector.guess(None, Utf8Detection::Allow);
-    let (text, _, _) = encoding.decode(bytes);
-    text.into_owned()
 }
 
 const KNOWN_BINARY_HEADERS: &[&[u8]] = &[
@@ -406,43 +364,98 @@ fn read_u16(bytes: &[u8], offset: usize, little_endian: bool) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
-    use encoding_rs::ISO_2022_JP;
-    use encoding_rs::SHIFT_JIS;
-
     use super::*;
 
-    const JAPANESE: &str = "日本語のテキストです。これは文字コード判定のテストです。";
+    const CHINESE: &str = "// 这是一个中文注释\n";
+    /// [`CHINESE`] in GBK.
+    const CHINESE_GBK: &[u8] = b"// \xD5\xE2\xCA\xC7\xD2\xBB\xB8\xF6\xD6\xD0\xCE\xC4\xD7\xA2\xCA\xCD\n";
 
-    #[test]
-    fn decode_text_detects_iso_2022_jp() {
-        let (bytes, _, _) = ISO_2022_JP.encode(JAPANESE);
-        let decoded = decode_text(bytes.into_owned()).unwrap();
-        assert_eq!(decoded, JAPANESE);
+    fn utf16(text: &str, to_bytes: fn(u16) -> [u8; 2]) -> Vec<u8> {
+        text.encode_utf16().flat_map(to_bytes).collect()
+    }
+
+    fn decode(bytes: &[u8]) -> (String, bool) {
+        let DecodedText { text, is_lossy } = decode_text(bytes.to_vec()).unwrap();
+        (text, is_lossy)
     }
 
     #[test]
-    fn may_be_iso_2022_jp_ignores_other_escape_sequences() {
-        assert!(may_be_iso_2022_jp("a\x1b$BF|\x1b(B"));
-        assert!(may_be_iso_2022_jp("\x1b[0m \x1b(I1"));
-        assert!(!may_be_iso_2022_jp("\x1b[32mINFO\x1b[0m $( \x1b"));
-    }
-
-    #[test]
-    fn decode_text_keeps_terminal_colors() {
+    fn decode_text_keeps_utf8() {
+        assert_eq!(decode(CHINESE.as_bytes()), (CHINESE.to_owned(), false));
+        assert_eq!(decode(b"\xEF\xBB\xBFa"), ("a".to_owned(), false));
+        assert_eq!(decode("a \u{FFFD}".as_bytes()), ("a \u{FFFD}".to_owned(), false));
         let log = "\x1b[32mINFO\x1b[0m é";
-        assert_eq!(decode_text(log.into()).unwrap(), log);
+        assert_eq!(decode(log.as_bytes()), (log.to_owned(), false));
     }
 
     #[test]
-    fn decode_with_detected_encoding_detects_shift_jis() {
-        let (bytes, _, _) = SHIFT_JIS.encode(JAPANESE);
-        let decoded = decode_with_detected_encoding(&bytes);
-        assert_eq!(decoded, JAPANESE);
+    fn decode_text_replaces_only_bad_bytes() {
+        assert_eq!(decode(b"\xC3\xA9 \xFF b"), ("é \u{FFFD} b".to_owned(), true));
+        assert_eq!(decode(b"\xEF\xBB\xBFa\xFF"), ("a\u{FFFD}".to_owned(), true));
     }
 
     #[test]
-    fn decode_with_detected_encoding_allows_utf8() {
-        let decoded = decode_with_detected_encoding(JAPANESE.as_bytes());
-        assert_eq!(decoded, JAPANESE);
+    fn decode_text_marks_utf16_lossy() {
+        // Without a BOM, ASCII in UTF-16 is valid UTF-8.
+        assert!(decode(&utf16("hello world", u16::to_le_bytes)).1);
+        assert!(decode(&utf16("\u{FEFF}hello", u16::to_be_bytes)).1);
+    }
+
+    #[test]
+    fn decode_text_rejects_binary() {
+        decode_text(b"%PDF-1.7".to_vec()).unwrap_err();
+    }
+
+    #[test]
+    fn decode_utf8_borrows_valid_text() {
+        assert!(matches!(decode_utf8("é".as_bytes()), Cow::Borrowed("é")));
+        assert_eq!(decode_utf8(b"a\xFF"), "a\u{FFFD}");
+    }
+
+    #[test]
+    fn strip_utf8_bom_only_strips_the_start() {
+        assert_eq!(strip_utf8_bom(b"\xEF\xBB\xBFa"), b"a");
+        assert_eq!(strip_utf8_bom(b"a\xEF\xBB\xBF"), b"a\xEF\xBB\xBF");
+    }
+
+    #[test]
+    fn incomplete_utf8_suffix_len_finds_cut_characters() {
+        let crab = "a🦀".as_bytes();
+        assert_eq!([1, 2, 3, 4, 5].map(|len| incomplete_utf8_suffix_len(&crab[..len])), [0, 1, 2, 3, 0]);
+        assert_eq!(incomplete_utf8_suffix_len(b""), 0);
+        // Bad bytes no further byte can complete.
+        assert_eq!(incomplete_utf8_suffix_len(b"a\xFF"), 0);
+        assert_eq!(incomplete_utf8_suffix_len(b"a\x80\x80\x80"), 0);
+    }
+
+    #[test]
+    fn convert_to_utf8_detects_encodings() {
+        assert_eq!(convert_to_utf8(CHINESE_GBK), CHINESE);
+        let latin1 = b"// caf\xE9 au lait, d\xE9j\xE0 vu, na\xEFve fa\xE7ade\n";
+        assert_eq!(convert_to_utf8(latin1), "// café au lait, déjà vu, naïve façade\n");
+        let shift_jis = b"// \x93\xFA\x96{\x8C\xEA\x82\xCC\x83R\x83\x81\x83\x93\x83g\n";
+        assert_eq!(convert_to_utf8(shift_jis), "// 日本語のコメント\n");
+    }
+
+    #[test]
+    fn convert_to_utf8_decodes_utf16() {
+        for to_bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+            assert_eq!(convert_to_utf8(&utf16("hello wörld 🦀", to_bytes)), "hello wörld 🦀");
+            assert_eq!(convert_to_utf8(&utf16("\u{FEFF}中文", to_bytes)), "中文");
+        }
+    }
+
+    #[test]
+    fn convert_to_utf8_keeps_damaged_utf8() {
+        let damaged = [CHINESE.as_bytes(), b"\xFF\n"].concat();
+        assert_eq!(convert_to_utf8(&damaged), format!("{CHINESE}\u{FFFD}\n"));
+        assert_eq!(convert_to_utf8(CHINESE.as_bytes()), CHINESE);
+    }
+
+    #[test]
+    fn is_mostly_utf8_tells_damage_from_other_encodings() {
+        assert!(is_mostly_utf8("é è \u{FFFD}".as_bytes()));
+        assert!(!is_mostly_utf8(CHINESE_GBK));
+        assert!(!is_mostly_utf8(b"ascii \xFF"));
     }
 }

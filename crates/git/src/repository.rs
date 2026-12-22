@@ -18,7 +18,7 @@ use async_macos::command::Stdio;
 use exception::Exception;
 use exception::exception;
 use file_content::ByteContent;
-use file_content::decode_byte_header;
+use file_content::analyze_byte_content;
 use futures::AsyncWriteExt as _;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
@@ -467,7 +467,7 @@ async fn read_commit_blob<R: AsyncBufRead + Unpin>(
     stdout.read_exact(&mut bytes).await?;
     stdout.read_exact(newline).await?;
 
-    let is_binary = is_binary_content(&bytes) || decode_byte_header(&bytes).1 == ByteContent::Binary;
+    let is_binary = is_binary_content(&bytes) || analyze_byte_content(&bytes) == ByteContent::Binary;
     Ok(LoadedCommitObject { content: bytes, is_binary })
 }
 

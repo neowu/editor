@@ -9,9 +9,8 @@ path = "src/file_content.rs"
 
 [dependencies]
 exception.workspace = true
-async_macos.workspace = true
-chardetng = "1.0"
-encoding_rs = "0"
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSData", "NSDictionary", "NSString", "NSValue"] }
 
 [lints]
 workspace = true

@@ -77,6 +77,12 @@ impl LocalBufferStore {
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<(), Exception>> {
         let buffer = buffer_handle.read(cx);
+        if buffer.is_lossy() {
+            return Task::ready(Err(exception!(
+                "{} is not UTF-8, convert it to UTF-8 before saving",
+                path.as_unix_str()
+            )));
+        }
 
         let text = buffer.as_rope().clone();
         let line_ending = buffer.line_ending();
@@ -291,7 +297,9 @@ impl LocalBufferStore {
             let buffer = match load_file.await {
                 Ok(loaded) => cx.insert_entity(reservation, |cx| {
                     let capability = worktree_file_capability(&loaded.file, loaded.is_writable, cx);
-                    Buffer::build(loaded.text, Some(loaded.file), capability, cx)
+                    let mut buffer = Buffer::build(loaded.text, Some(loaded.file), capability, cx);
+                    buffer.set_lossy(loaded.is_lossy, cx);
+                    buffer
                 }),
                 Err(IoException::NotFound(_)) => cx.insert_entity(reservation, |cx| {
                     let text_buffer = text::Buffer::new(buffer_id, "");

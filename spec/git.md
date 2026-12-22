@@ -22,6 +22,9 @@
   unstaged-only views. Staging only selects what a commit takes and marks
   conflicts resolved. Branch diffs stay explicit (`git::DiffBranch`).
   Trade-off: a staged snapshot that was edited again can't be inspected.
+- Diffs show non-UTF-8 text with `\u{FFFD}` (`model.md`), and UTF-16 as
+  binary, as git does. A hunk is not staged when that would write those
+  characters into the index over the original bytes; the whole file can be.
 - Timestamps use fixed English formats ("2024-02-24 15:04", "Feb 24, 2024"),
   not the macOS locale.
 - Rare operations are left to the terminal: `git init`, fetch from / push to a

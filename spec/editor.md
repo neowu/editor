@@ -467,10 +467,10 @@
   The cursor and selection keep the editor's colours: the lock icon is the
   read-only cue.
 - Read-only is a property of the file, never a user toggle. A worktree
-  buffer is `Capability::ReadOnly` when the file isn't writable or is a
-  library source (there is no `read_only_files` setting); this is re-derived on
-  every worktree entry change, so `chmod` takes effect live (entries carry
-  `is_writable`). Git revisions and commit views are read-only too.
+  buffer is `Capability::ReadOnly` when the file isn't writable, is not UTF-8
+  (`model.md`) or is a library source (there is no `read_only_files`
+  setting); this is re-derived on every worktree entry change, so `chmod`
+  takes effect live (entries carry `is_writable`). Git revisions and commit views are read-only too.
   There is no "Make Tab Read-Only/Editable" menu entry, no
   `workspace::ToggleReadOnlyFile` action, and no soft-read-only (`Read`)
   `Capability`.

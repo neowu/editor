@@ -69,7 +69,7 @@ any other. The revision says where the copy started, not what it tracks.
 - `crates/alacritty_terminal`: `alacritty/alacritty` at `3eb15387a`
   (2026-12-11, 0.26.1-dev), the `alacritty_terminal` directory. Apache-2.0.
 - `crates/vte`: `alacritty/vte` 0.15.0 (`3b3da71c3`). Apache-2.0 OR MIT. Later
-  upstream fixes are not in it, e.g. `80d9877` (partial UTF-8).
+  upstream fixes are ported by intent, so far `80d9877` (partial UTF-8).
 - Removed on import: Windows, Linux, BSD and wasm code, `no_std` and the
   fixed-size OSC buffer, the `serde`/`std`/`ansi` feature gates (always on),
   and ref-test recording in the event loop.

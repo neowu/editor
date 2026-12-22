@@ -8,7 +8,6 @@ use std::collections::hash_map;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::Read;
-use std::io::Seek as _;
 use std::iter;
 use std::mem;
 use std::ops::Bound;
@@ -31,10 +30,11 @@ use async_macos::yield_now;
 use exception::Exception;
 use exception::exception;
 use file_content::ByteContent;
-use file_content::DecodingReader;
-use file_content::decode_byte_header;
-use file_content::detect_encoding;
+use file_content::analyze_byte_content;
+use file_content::decode_utf8;
+use file_content::incomplete_utf8_suffix_len;
 use file_content::read_byte_header;
+use file_content::strip_utf8_bom;
 use fs::Fs;
 use fs::IoException;
 use fs::MTime;
@@ -137,6 +137,8 @@ pub struct LoadedFile {
     pub file: Arc<File>,
     pub text: text::Buffer,
     pub is_writable: bool,
+    /// The file is not UTF-8, so writing `text` back would lose content.
+    pub is_lossy: bool,
 }
 
 pub struct LoadedBinaryFile {
@@ -967,7 +969,7 @@ impl Worktree {
                 return Err(exception!("File is too large to load").into());
             }
             let file = fs.open_sync(&abs_path)?;
-            let (text, line_ending) = decode_file_text_to_rope(file, &abs_path).await?;
+            let DecodedFile { text, line_ending, is_lossy } = decode_file(file, &abs_path).await?;
             let text = text::Buffer::new_normalized(buffer_id, line_ending, text);
             let is_writable = metadata.as_ref().is_some_and(|metadata| metadata.is_writable);
 
@@ -986,7 +988,7 @@ impl Worktree {
                 })
             };
 
-            Ok(LoadedFile { file, text, is_writable })
+            Ok(LoadedFile { file, text, is_writable, is_lossy })
         })
     }
 
@@ -4742,51 +4744,29 @@ impl Watcher for NullWatcher {
 
 const STREAM_BLOCK_BYTES: usize = 1024 * 1024;
 
-/// Returns the rope with normalized line endings and the [`LineEnding`] detected before normalizing.
-async fn decode_file_text_to_rope(mut file: std::fs::File, abs_path: &Path) -> Result<(Rope, LineEnding), Exception> {
-    let (prefix, reached_eof) = read_byte_header(&mut file)
+struct DecodedFile {
+    /// Has normalized line endings.
+    text: Rope,
+    /// Detected before normalizing.
+    line_ending: LineEnding,
+    /// The file is not UTF-8, so writing `text` back would lose content.
+    is_lossy: bool,
+}
+
+async fn decode_file(mut file: impl Read, abs_path: &Path) -> Result<DecodedFile, Exception> {
+    let (prefix, mut eof) = read_byte_header(&mut file)
         .map_err(|error| exception!(source = error, "reading bytes of the file {abs_path:?}"))?;
-    let (bom_encoding, byte_content) = decode_byte_header(&prefix);
-    if !(byte_content != ByteContent::Binary) {
+    let content = analyze_byte_content(&prefix);
+    if content == ByteContent::Binary {
         return Err(exception!("Binary files are not supported"));
     }
 
-    if bom_encoding.is_none()
-        && byte_content == ByteContent::Unknown
-        && let Some(decoded) = stream_utf8_into_rope(&mut file, prefix, reached_eof, abs_path, true).await?
-    {
-        return Ok(decoded);
-    }
-
-    file.rewind()?;
-    let encoding = if let Some(encoding) = bom_encoding.or_else(|| byte_content.encoding()) {
-        encoding
-    } else {
-        let encoding = detect_encoding(&mut file).await?;
-        file.rewind()?;
-        encoding
-    };
-    let mut reader = DecodingReader::new(&mut file, encoding);
-    stream_utf8_into_rope(&mut reader, Vec::new(), false, abs_path, false)
-        .await?
-        .ok_or_else(|| exception!("decoding the file {abs_path:?}"))
-}
-
-/// `None` if the file isn't plain UTF-8, so the caller re-reads it slowly; `prefix` is what encoding
-/// detection already consumed.
-async fn stream_utf8_into_rope(
-    file: &mut (dyn Read + Send),
-    prefix: Vec<u8>,
-    reached_eof: bool,
-    abs_path: &Path,
-    reject_escape_sequences: bool,
-) -> Result<Option<(Rope, LineEnding)>, Exception> {
     let mut rope = Rope::new();
     let mut line_ending = None;
+    let mut is_lossy = content.is_utf16();
     let mut scratch = String::new();
-    let mut pending = prefix;
+    let mut pending = strip_utf8_bom(&prefix).to_vec();
     let mut buf = vec![0_u8; STREAM_BLOCK_BYTES];
-    let mut eof = reached_eof;
 
     loop {
         // Fill a whole block before decoding.
@@ -4801,50 +4781,30 @@ async fn stream_utf8_into_rope(
             }
         }
 
-        // Decode as much of `pending` as forms complete UTF-8.
-        let valid_len = match str::from_utf8(&pending) {
-            Ok(_) => pending.len(),
-            // A multi-byte character straddling the block boundary; the rest of
-            // it arrives with the next block.
-            Err(e) if e.error_len().is_none() && !eof => e.valid_up_to(),
-            // Genuinely not UTF-8, or truncated at EOF: fall back.
-            Err(_) => return Ok(None),
-        };
-
-        // Hold back a trailing carriage return until we know what follows it.
-        let emit_len = if !eof && valid_len > 0 && pending[valid_len - 1] == b'\r' { valid_len - 1 } else { valid_len };
-
-        let text = str::from_utf8(&pending[..emit_len]).expect("a prefix of validated UTF-8 is itself valid UTF-8");
-
-        // ISO-2022-JP and friends are valid UTF-8 but carry escape sequences, so
-        // they need the full-file encoding detector rather than this fast path.
-        if reject_escape_sequences && text.contains('\x1b') {
-            return Ok(None);
+        let mut emit_len = pending.len();
+        if !eof {
+            // The rest of a character or CRLF cut by the block boundary arrives with the next block.
+            emit_len -= incomplete_utf8_suffix_len(&pending);
+            emit_len -= usize::from(pending[..emit_len].ends_with(b"\r"));
         }
+        let text = decode_utf8(&pending[..emit_len]);
+        is_lossy |= matches!(text, Cow::Owned(_));
 
         // `LineEnding::detect` only inspects the first 1000 bytes, so the first
         // block gives the same answer the whole file would.
         if line_ending.is_none() && !text.is_empty() {
-            line_ending = Some(LineEnding::detect(text));
+            line_ending = Some(LineEnding::detect(&text));
         }
 
-        push_normalized(&mut rope, text, &mut scratch);
+        push_normalized(&mut rope, &text, &mut scratch);
         pending.drain(..emit_len);
 
         if eof {
-            break;
+            return Ok(DecodedFile { text: rope, line_ending: line_ending.unwrap_or_default(), is_lossy });
         }
 
         yield_now().await;
     }
-
-    // At EOF everything should have been consumed. Anything left over is a
-    // truncated multi-byte sequence, which means this is not valid UTF-8.
-    if !pending.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some((rope, line_ending.unwrap_or_default())))
 }
 
 /// Appends `text` to `rope`, rewriting CRLF and lone CR as LF, matching
@@ -4954,15 +4914,17 @@ mod tests {
         let fs = Fs::new(BackgroundExecutor::new(Arc::new(ThreadDispatcher)));
         let path = std::env::temp_dir().join(format!("worktree_decode_{name}_{}", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
-        let (rope, line_ending) = block_on(decode_file_text_to_rope(fs.open_sync(&path).unwrap(), &path)).unwrap();
-        block_on(fs.save(&path, &rope, line_ending)).unwrap();
+        let DecodedFile { text, line_ending, is_lossy } =
+            block_on(decode_file(fs.open_sync(&path).unwrap(), &path)).unwrap();
+        assert!(!is_lossy);
+        block_on(fs.save(&path, &text, line_ending)).unwrap();
         let saved = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        (rope.to_string(), line_ending, saved)
+        (text.to_string(), line_ending, saved)
     }
 
     #[test]
-    fn decode_file_text_to_rope_keeps_plain_utf8() {
+    fn decode_file_keeps_plain_utf8() {
         let (text, line_ending, saved) = load_then_save("utf8", "héllo\nwörld\n".as_bytes());
         assert_eq!(text, "héllo\nwörld\n");
         assert_eq!(line_ending, LineEnding::Unix);
@@ -4977,22 +4939,33 @@ mod tests {
     }
 
     #[test]
-    fn utf16_is_saved_as_utf8() {
-        let mut bytes = vec![0xFF, 0xFE];
-        bytes.extend("héllo\r\nwörld\r\n".encode_utf16().flat_map(u16::to_le_bytes));
-        let (text, line_ending, saved) = load_then_save("utf16", &bytes);
-        assert_eq!(text, "héllo\nwörld\n");
-        assert_eq!(line_ending, LineEnding::Windows);
-        assert_eq!(saved, "héllo\r\nwörld\r\n".as_bytes());
+    fn decode_file_rejects_binary() {
+        assert!(block_on(decode_file(&b"\x89PNG\r\n\x1a\n\0\0\0\0"[..], Path::new("a"))).is_err());
+    }
+
+    fn decode(bytes: &[u8]) -> (String, bool) {
+        let file = block_on(decode_file(bytes, Path::new("a"))).unwrap();
+        (file.text.to_string(), file.is_lossy)
     }
 
     #[test]
-    fn decode_file_text_to_rope_rejects_binary() {
-        let path = std::env::temp_dir().join(format!("worktree_decode_binary_{}", std::process::id()));
-        std::fs::write(&path, b"\x89PNG\r\n\x1a\n\0\0\0\0").unwrap();
-        let result = block_on(decode_file_text_to_rope(std::fs::File::open(&path).unwrap(), &path));
-        std::fs::remove_file(&path).unwrap();
-        result.unwrap_err();
+    fn decode_file_replaces_only_bad_bytes() {
+        assert_eq!(decode("中文 \u{FFFD}".as_bytes()), ("中文 \u{FFFD}".to_owned(), false));
+        assert_eq!(decode(b"\xE4\xB8\xAD \xFF\r\nb"), ("中 \u{FFFD}\nb".to_owned(), true));
+        // Cut in the middle of the last character.
+        assert_eq!(decode(b"a\xE4\xB8"), ("a\u{FFFD}".to_owned(), true));
+        assert!(decode(b"\xFF\xFEa\0b\0").1);
+    }
+
+    #[test]
+    fn decode_file_joins_what_a_block_boundary_cuts() {
+        for (cut, joined) in [("🦀", "🦀"), ("\r\n", "\n")] {
+            for offset in 1..=cut.len() {
+                let padding = "a".repeat(STREAM_BLOCK_BYTES - offset);
+                let (text, is_lossy) = decode(format!("{padding}{cut}b").as_bytes());
+                assert!(text == format!("{padding}{joined}b") && !is_lossy, "{cut:?} at {offset}");
+            }
+        }
     }
 
     fn test_fs() -> Arc<Fs> {

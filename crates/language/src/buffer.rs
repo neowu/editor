@@ -16,6 +16,9 @@ use std::time::Instant;
 use std::vec;
 
 use exception::Exception;
+use exception::exception;
+use file_content::DecodedText;
+use file_content::convert_to_utf8;
 use file_content::decode_text;
 use fs::MTime;
 use futures::channel::oneshot;
@@ -117,6 +120,8 @@ pub struct Buffer {
     completion_triggers: BTreeSet<String>,
     completion_triggers_per_language_server: FxHashMap<LanguageServerId, BTreeSet<String>>,
     capability: Capability,
+    /// The file is not UTF-8 and the text shows replacement characters, so the buffer is read-only.
+    is_lossy: bool,
     has_conflict: bool,
     /// Memoize calls to has_changes_since(saved_version).
     /// The contents of a cell are (self.version, has_changes) at the time of a last call.
@@ -345,12 +350,16 @@ impl Buffer {
 
     /// Returns the [`Capability`] of this buffer.
     pub const fn capability(&self) -> Capability {
-        self.capability
+        if self.is_lossy { Capability::ReadOnly } else { self.capability }
+    }
+
+    pub const fn is_lossy(&self) -> bool {
+        self.is_lossy
     }
 
     /// Whether this buffer can only be read.
     pub const fn read_only(&self) -> bool {
-        !self.capability.editable()
+        !self.capability().editable()
     }
 
     /// Builds a [`Buffer`] with the given underlying [`TextBuffer`], diff base, [`File`] and [`Capability`].
@@ -384,6 +393,7 @@ impl Buffer {
             text: buffer,
             file,
             capability,
+            is_lossy: false,
             language_registry: None,
             non_text_state_update_count: 0,
             autoindent_requests: Vec::default(),
@@ -435,7 +445,7 @@ impl Buffer {
             diagnostics: self.diagnostics.clone(),
             language: self.language.clone(),
             non_text_state_update_count: self.non_text_state_update_count,
-            capability: self.capability,
+            capability: self.capability(),
             settings: Arc::clone(&self.settings),
         }
     }
@@ -537,12 +547,23 @@ impl Buffer {
     pub fn set_capability(&mut self, capability: Capability, cx: &mut Context<Self>) {
         if self.capability != capability {
             self.capability = capability;
-            // Multibuffers resnapshot on this, so their per-excerpt edit filter sees the new capability.
-            self.non_text_state_update_count += 1;
-            self.was_changed();
-            cx.emit(BufferEvent::CapabilityChanged);
-            cx.notify();
+            self.capability_changed(cx);
         }
+    }
+
+    pub fn set_lossy(&mut self, is_lossy: bool, cx: &mut Context<Self>) {
+        if self.is_lossy != is_lossy {
+            self.is_lossy = is_lossy;
+            self.capability_changed(cx);
+        }
+    }
+
+    fn capability_changed(&mut self, cx: &mut Context<Self>) {
+        // Multibuffers resnapshot on this, so their per-excerpt edit filter sees the new capability.
+        self.non_text_state_update_count += 1;
+        self.was_changed();
+        cx.emit(BufferEvent::CapabilityChanged);
+        cx.notify();
     }
 
     /// This method is called to signal that the buffer has been saved.
@@ -570,11 +591,12 @@ impl Buffer {
                 return Ok(());
             };
 
-            let new_text = decode_text(load_bytes_task.await?)?;
+            let DecodedText { text, is_lossy } = decode_text(load_bytes_task.await?)?;
 
-            let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
+            let diff = this.update(cx, |this, cx| this.diff(text, cx))?.await;
             this.update(cx, |this, cx| {
                 if this.version() == diff.base_version {
+                    this.set_lossy(is_lossy, cx);
                     this.finalize_last_transaction();
                     this.apply_diff(diff, cx);
                     let transaction = this.finalize_last_transaction().cloned();
@@ -593,6 +615,32 @@ impl Buffer {
             })
         }));
         rx
+    }
+
+    /// Replaces lossy text with the file's, decoded from the encoding macOS detects. The file stays as it is
+    /// until the buffer is saved.
+    pub fn convert_to_utf8(&self, cx: &Context<Self>) -> Task<Result<(), Exception>> {
+        let Some(file) = self.file.as_ref().and_then(|file| file.as_local()) else {
+            return Task::ready(Err(exception!("buffer doesn't have a file")));
+        };
+        let load_bytes = file.load_bytes(cx);
+        cx.spawn(async move |this, cx| {
+            let bytes = load_bytes.await?;
+            let text = cx.background_spawn(async move { convert_to_utf8(&bytes) }).await;
+            let diff = this.update(cx, |this, cx| this.diff(text, cx))?.await;
+            this.update(cx, |this, cx| {
+                if this.version() != diff.base_version {
+                    return Err(exception!("The file changed during the conversion"));
+                }
+                this.set_lossy(false, cx);
+                this.finalize_last_transaction();
+                // Undoing it would bring the lossy text back into a writable buffer.
+                if let Some(transaction_id) = this.apply_diff(diff, cx) {
+                    this.forget_transaction(transaction_id);
+                }
+                Ok(())
+            })?
+        })
     }
 
     /// This method is called to signal that the buffer has been reloaded.
@@ -1018,7 +1066,7 @@ impl Buffer {
 
     /// Checks if the buffer has unsaved changes.
     pub fn is_dirty(&self) -> bool {
-        if self.capability == Capability::ReadOnly {
+        if self.read_only() {
             return false;
         }
         if self.has_conflict {
@@ -2530,6 +2578,17 @@ mod tests {
     use crate::language_settings::LanguageSettings;
     use crate::lexer_tokens::LexerTokens;
     use crate::lexer_tokens::Tokens;
+
+    #[test]
+    fn lossy_buffer_is_read_only() {
+        let text = TextBuffer::new(BufferId::new(1).unwrap(), "a \u{FFFD}");
+        let mut buffer = Buffer::new(text, None, Capability::ReadWrite, Arc::new(LanguageSettings::fallback()));
+        assert!(!buffer.is_lossy() && !buffer.read_only());
+        buffer.is_lossy = true;
+        assert!(buffer.is_lossy() && buffer.read_only());
+        assert_eq!(buffer.capability(), Capability::ReadOnly);
+        assert_eq!(buffer.snapshot().capability, Capability::ReadOnly);
+    }
 
     #[test]
     fn heading_tree_nests_by_level_and_ends_before_the_next_not_deeper() {

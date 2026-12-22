@@ -171,7 +171,7 @@ struct ParkedRepository {
 }
 
 fn decode_git_text(bytes: Vec<u8>) -> Result<String, Exception> {
-    let text = decode_text(bytes)?;
+    let text = decode_text(bytes)?.text;
     if !(!is_binary_content(text.as_bytes())) {
         return Err(exception!("Binary files are not supported"));
     }
@@ -2424,6 +2424,16 @@ impl Repository {
                     Ok(None) => false,
                     Err(_err) => false,
                 };
+                if content.as_ref().is_some_and(|content| content.contains(char::REPLACEMENT_CHARACTER)) {
+                    let index = backend.load_revisions(vec![format!(":{}", path.as_unix_str())]).await?;
+                    let file = fs.load_bytes(&abs_path).await.ok();
+                    if index.iter().flatten().chain(&file).any(|bytes| str::from_utf8(bytes).is_err()) {
+                        return Err(exception!(
+                            "{} is not UTF-8 on disk or in the index, stage the whole file instead of a hunk",
+                            path.as_unix_str()
+                        ));
+                    }
+                }
                 let content = content.map(String::into_bytes);
                 backend.set_index_text(path.clone(), content, Arc::clone(&environment), executable).await?;
             }

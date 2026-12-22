@@ -16,7 +16,7 @@ use async_macos::yield_now;
 use exception::Exception;
 use exception::exception;
 use file_content::ByteContent;
-use file_content::decode_byte_header;
+use file_content::analyze_byte_content;
 use file_content::decode_text;
 use fs::Fs;
 use futures::FutureExt as _;
@@ -627,13 +627,13 @@ async fn read_text(file: &mut (dyn Read + Send)) -> Result<Option<String>, Excep
     const BLOCK_BYTES: usize = 64 * 1024;
     let mut bytes = Vec::with_capacity(PREFIX_BYTES);
     file.take(PREFIX_BYTES as u64).read_to_end(&mut bytes)?;
-    if decode_byte_header(&bytes).1 == ByteContent::Binary {
+    if analyze_byte_content(&bytes) == ByteContent::Binary {
         return Ok(None);
     }
     while file.take(BLOCK_BYTES as u64).read_to_end(&mut bytes)? == BLOCK_BYTES {
         yield_now().await;
     }
-    let mut text = decode_text(bytes)?;
+    let mut text = decode_text(bytes)?.text;
     LineEnding::normalize(&mut text);
     Ok(Some(text))
 }
@@ -840,10 +840,9 @@ mod tests {
         // Longer than the prefix that tells binary files apart, and than one block.
         let long = "é needle\n".repeat(20_000);
         assert_eq!(read(long.as_bytes()).as_deref(), Some(long.as_str()));
-        // Latin-1 past the prefix, and an encoding whose bytes are valid UTF-8.
+        // Latin-1 past the prefix keeps its ASCII text.
         let latin1 = [vec![b'a'; 8 * 1024], b"\xe9 needle".to_vec()].concat();
-        assert!(read(&latin1).is_some_and(|text| text.ends_with("é needle")));
-        assert_eq!(read(b"\x1b$BF|K\\8l\x1b(B").as_deref(), Some("日本語"));
+        assert!(read(&latin1).is_some_and(|text| text.ends_with("a\u{FFFD} needle")));
     }
 
     #[test]
