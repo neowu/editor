@@ -31,6 +31,9 @@ const HEADER_DELIMITER: &[u8; 4] = b"\r\n\r\n";
 /// buffering without limit while the foreground is unresponsive.
 const INCOMING_MESSAGE_QUEUE_CAPACITY: usize = 128;
 
+/// Dropped on arrival: some servers (yaml-language-server) send it with no way to turn it off.
+const TELEMETRY_METHOD: &str = "telemetry/event";
+
 /// Handler for stdout of language server.
 pub(crate) struct LspStdoutHandler {
     pub(super) loop_handle: Task<Result<(), Exception>>,
@@ -108,7 +111,9 @@ impl LspStdoutHandler {
             }
 
             if let Ok(msg) = serde_json::from_slice::<NotificationOrRequest>(&buffer) {
-                notifications_sender.send(msg).await?;
+                if msg.method != TELEMETRY_METHOD {
+                    notifications_sender.send(msg).await?;
+                }
             } else if let Ok(AnyResponse { id, error, result, .. }) = serde_json::from_slice(&buffer) {
                 let handler = { response_handlers.lock().as_mut().and_then(|handlers| handlers.remove(&id)) };
                 if let Some(handler) = handler {
@@ -124,5 +129,32 @@ impl LspStdoutHandler {
                 warn!("failed to deserialize LSP message:\n{}", str::from_utf8(&buffer)?);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::StreamExt as _;
+    use futures::executor::block_on;
+    use futures::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn handler_drops_telemetry_and_forwards_other_notifications() {
+        let stdout = [
+            r#"{"jsonrpc":"2.0","method":"telemetry/event","params":{"name":"yaml.schema.configured"}}"#,
+            r#"{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":3,"message":"hi"}}"#,
+        ]
+        .map(|message| format!("{CONTENT_LEN_HEADER}{}\r\n\r\n{message}", message.len()))
+        .concat();
+        let (tx, rx) = channel(INCOMING_MESSAGE_QUEUE_CAPACITY);
+
+        let result =
+            block_on(LspStdoutHandler::handler(Cursor::new(stdout.into_bytes()), tx, Arc::default(), Arc::default()));
+
+        result.expect_err("the handler ends when stdout closes");
+        let methods: Vec<String> = block_on(rx.map(|message| message.method).collect());
+        assert_eq!(methods, ["window/logMessage"]);
     }
 }
