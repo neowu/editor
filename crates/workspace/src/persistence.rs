@@ -43,7 +43,7 @@ const MAX_RECENT_PROJECTS: usize = 100;
 /// Where a project lives: its root folders, in the order they were opened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectLocation {
-    pub(crate) paths: Vec<PathBuf>,
+    paths: Vec<PathBuf>,
 }
 
 impl ProjectLocation {
@@ -315,9 +315,15 @@ fn parse_workspace_state(text: &str) -> Option<SerializedWorkspace> {
     }
 }
 
-pub(crate) async fn load_local_workspace_state(fs: &Fs, root: &Path) -> Option<SerializedWorkspace> {
-    let text = fs.load(&workspace_state_path(root)).await.ok()?;
-    parse_workspace_state(&text)
+/// Loads the state saved in the first of `roots` that is a folder.
+pub(crate) async fn load_local_workspace_state(fs: &Fs, roots: &[PathBuf]) -> Option<SerializedWorkspace> {
+    for root in roots {
+        if fs.is_dir(root).await {
+            let text = fs.load(&workspace_state_path(root)).await.ok()?;
+            return parse_workspace_state(&text);
+        }
+    }
+    None
 }
 
 /// Writes `json` to `.ed/workspace.json` in the project's first root folder.
@@ -427,7 +433,16 @@ fn dedupe_recent_workspaces(workspaces: impl IntoIterator<Item = RecentWorkspace
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Duration;
 
+    use fs::Fs;
+    use gpui::BackgroundExecutor;
+    use gpui::PlatformDispatcher;
+    use gpui::Priority;
+    use gpui::RunnableVariant;
+    use gpui::block_on;
     use path::rel_path::RelPath;
     use time::OffsetDateTime;
 
@@ -438,6 +453,7 @@ mod tests {
     use super::RecentWorkspace;
     use super::dedupe_recent_workspaces;
     use super::is_in_workspace_state_dir;
+    use super::load_local_workspace_state;
     use super::workspace_state_path;
     use crate::persistence::path_list::PathList;
 
@@ -616,6 +632,60 @@ mod tests {
     #[test]
     fn workspace_state_paths() {
         assert_eq!(workspace_state_path("/p".as_ref()), PathBuf::from("/p/.ed/workspace.json"));
+    }
+
+    struct ThreadDispatcher;
+
+    impl PlatformDispatcher for ThreadDispatcher {
+        fn is_main_thread(&self) -> bool {
+            false
+        }
+
+        fn dispatch(&self, runnable: RunnableVariant, _: Priority) {
+            thread::spawn(move || runnable.run());
+        }
+
+        fn dispatch_on_main_thread(&self, runnable: RunnableVariant) {
+            thread::spawn(move || runnable.run());
+        }
+
+        fn dispatch_after(&self, duration: Duration, runnable: RunnableVariant) {
+            thread::spawn(move || {
+                thread::sleep(duration);
+                runnable.run();
+            });
+        }
+    }
+
+    #[test]
+    fn load_local_workspace_state_reads_the_first_folder() {
+        let dir = std::env::temp_dir().join(format!("workspace_state_{}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        let file = dir.join("file.txt");
+        let missing = dir.join("missing.txt");
+        let [first, second, unsaved] = ["first", "second", "unsaved"].map(|name| dir.join(name));
+        for (root, border_color) in [(&first, 1), (&second, 2)] {
+            let state_path = workspace_state_path(root);
+            std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+            std::fs::write(state_path, format!(r#"{{"border_color": {border_color}}}"#)).unwrap();
+        }
+        std::fs::create_dir_all(&unsaved).unwrap();
+        std::fs::write(&file, "text").unwrap();
+
+        let fs = Fs::new(BackgroundExecutor::new(Arc::new(ThreadDispatcher)));
+        let border_color = |roots: &[&PathBuf]| {
+            let roots = roots.iter().copied().cloned().collect::<Vec<_>>();
+            block_on(load_local_workspace_state(&fs, &roots)).map(|state| state.border_color)
+        };
+        assert_eq!(border_color(&[&first, &second]), Some(Some(1)));
+        assert_eq!(border_color(&[&file, &missing, &second, &first]), Some(Some(2)));
+        assert_eq!(border_color(&[&unsaved, &first]), None);
+        assert_eq!(border_color(&[&file]), None);
+        assert_eq!(border_color(&[&missing]), None);
+        assert_eq!(border_color(&[]), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

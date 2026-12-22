@@ -33,8 +33,12 @@ migrator, or Vim/Helix mode.
     history, and the window's border colour (`border_color`, an index into the theme's
     accent colours). A restored zoomed pane comes back zoomed and active.
     Unreadable files are ignored.
-    Identical contents aren't rewritten. Windows with no root folder aren't
-    persisted.
+    Identical contents aren't rewritten.
+    Roots that aren't folders are skipped when picking the first one: a file
+    opened on its own, or a path that doesn't exist yet. A window with no root
+    folder (empty, or only files) has no `workspace.json` and that is not an
+    error; its files are still listed in `projects.json`, so they reopen on the
+    next launch, without their layout.
 - Tabs persist only their own state. An editor tab on a file keeps only its
   path: on restore the file is read from disk, and nothing else (scroll,
   selections, folds, unsaved edits) is kept, so editing or scrolling a file

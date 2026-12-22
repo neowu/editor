@@ -834,10 +834,7 @@ impl Workspace {
                 }
             }
 
-            let serialized_workspace = match paths_to_open.first() {
-                Some(root) => persistence::load_local_workspace_state(fs.as_ref(), root).await,
-                None => None,
-            };
+            let serialized_workspace = persistence::load_local_workspace_state(fs.as_ref(), &paths_to_open).await;
 
             // Get project paths for all of the abs_paths
             let mut project_paths: Vec<(PathBuf, Option<ProjectPath>)> = Vec::with_capacity(paths_to_open.len());

@@ -48,16 +48,19 @@ impl Workspace {
         project.visible_worktrees(cx).map(|worktree| worktree.read(cx).abs_path()).collect::<Vec<_>>()
     }
 
+    /// The first root that is a folder. A file opened on its own, or a path that doesn't exist
+    /// (yet), is a root too but can't hold `.ed`.
+    fn state_root(&self, cx: &App) -> Option<Arc<Path>> {
+        self.project().read(cx).visible_worktrees(cx).find_map(|worktree| worktree.read(cx).root_dir())
+    }
+
     /// Writes this workspace's state to `.ed/workspace.json` in its first root
     /// folder. Workspaces without root folders aren't persisted.
     pub(super) fn serialize_workspace_internal(&mut self, window: &Window, cx: &Context<Self>) -> Task<()> {
         if self.restoring {
             return Task::ready(());
         }
-        let Some(location) = self.project_location(cx) else {
-            return Task::ready(());
-        };
-        let Some(root) = location.paths.into_iter().next() else {
+        let Some(root) = self.state_root(cx) else {
             return Task::ready(());
         };
 

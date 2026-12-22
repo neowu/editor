@@ -298,7 +298,8 @@ downcasts to the item types it cares about, and (re)subscribes to that item.
 - `Workspace::new_local` / `open_paths` creates a `Project`, opens a window
   (or replaces the requesting window's root) with a new `Workspace`, and restores
   the serialized workspace (panes, items via `SerializableItem`, docks) from
-  the project's `.ed/workspace.json`.
+  the project's `.ed/workspace.json`, if it has a root folder
+  (`configuration.md`).
 - `observe_new::<Workspace>` in `ed` then adds panels, status bar items and
   workspace actions, and routes the window's close request to its current root
   `Workspace`.
