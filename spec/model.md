@@ -110,15 +110,20 @@ each an entity with its own event enum:
   search and git all assume it and detect no encoding, so a UTF-8 file never
   pays for the others. Bytes that are not UTF-8 show as `\u{FFFD}`, and only
   they do: one bad byte does not change how the rest of the file reads.
-- Such a buffer is lossy (`Buffer::is_lossy`): read-only, and refused by every
-  save, since writing it back would destroy the file. UTF-16 counts as lossy
-  even where its bytes are valid UTF-8.
-- "Convert File to UTF-8" (offered only for a lossy buffer) is the one place
-  that detects an encoding. It replaces the buffer's text and makes it
-  editable; the file changes only when the user saves, so a wrong guess is
-  undone by a reload. UTF-8 with a few bad bytes keeps its `\u{FFFD}`.
-  Foundation does the detection: `file` reports GBK, Big5, EUC and Cyrillic
-  text all as ISO-8859-1, and a crate is not worth it for a rare case.
+- Such a buffer is an ordinary one: nothing is written until it is edited, and
+  then a save (autosave included) writes what it shows, `\u{FFFD}` over the
+  original bytes. The user decides whether to convert the file, delete the bad
+  characters or leave them; no lock, save check or git check second-guesses
+  that, and the buffer keeps no record of it.
+- Opening an editable file that is not UTF-8 shows a notice, since the bad
+  characters may be out of view or the file opened by a project search. UTF-16
+  counts even where its bytes are valid UTF-8. All files share one notice; a
+  reload shows none.
+- "Convert File to UTF-8" is the one place that detects an encoding. It rereads
+  the file, so it has to run before the first save, and replaces the buffer's
+  text as one undoable edit. UTF-8 stays as it is, a few bad bytes in it
+  included. Foundation does the detection: `file` reports GBK, Big5, EUC and
+  Cyrillic text all as ISO-8859-1, and a crate is not worth it for a rare case.
 - Project search finds the text a buffer would show, so the ASCII parts of a
   Latin-1 or GBK file, and nothing in UTF-16. It holds the whole file while
   matching.

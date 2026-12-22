@@ -597,152 +597,21 @@ impl BufferDiffSnapshot {
         if point == edit.old.end { edit.new.end } else { edit.new.start }
     }
 
-    // Compute the edits to apply to the index, and the resulting pending hunks,
-    // for a stage or unstage operation on the uncommitted diff.
-    pub fn compute_uncommitted_index_edits(
+    /// The index edits that put HEAD's text back for `hunks`, and the resulting pending hunks. `None` instead
+    /// of edits removes the file from the index.
+    pub fn compute_unstage_edits(
         &self,
         unstaged_diff: &Self,
-        stage: bool,
         hunks: &[DiffHunk],
         buffer: &text::BufferSnapshot,
-        file_exists: bool,
     ) -> (Option<Vec<(Range<usize>, Arc<str>)>>, Vec<PendingHunk>) {
-        let head_text = self.base_text_exists.then(|| self.base_text.as_rope().clone());
-        let index_text = unstaged_diff.base_text_exists.then(|| unstaged_diff.base_text.as_rope().clone());
-        let sense = PendingSense::SetSecondaryStatus { stage };
-        let version = buffer.version().clone();
-
-        // If the file doesn't exist in either HEAD or the index, then the
-        // entire file must be either created or deleted in the index.
-        let (index_text, head_text) = match (index_text, head_text) {
-            (Some(index_text), Some(head_text)) if file_exists || !stage => (index_text, head_text),
-            (index_text, head_text) => {
-                let index_len = index_text.as_ref().map_or(0, Rope::len);
-                let new_index_text: Option<Rope> = if stage {
-                    log::debug!("stage all");
-                    file_exists.then(|| buffer.as_rope().clone())
-                } else {
-                    log::debug!("unstage all");
-                    head_text
-                };
-
-                let pending = vec![PendingHunk::new(
-                    Anchor::min_max_range_for_buffer(buffer.buffer_id()),
-                    0..index_len,
-                    version,
-                    sense,
-                )];
-                let edits = new_index_text.map(|rope| vec![(0..index_len, Arc::from(rope.to_string()))]);
-                return (edits, pending);
-            }
-        };
-
-        let mut unstaged_hunk_cursor = unstaged_diff.hunks.cursor::<DiffHunkSummary>(buffer);
-        unstaged_hunk_cursor.next();
-
-        let mut prev_unstaged_hunk_buffer_end = 0;
-        let mut prev_unstaged_hunk_base_text_end = 0;
-        let mut edits = Vec::<(Range<usize>, Arc<str>)>::new();
-        let mut pending = Vec::<PendingHunk>::new();
-
-        // Process only the hunks the user acted on, skipping any already in the
-        // desired state.
-        let mut hunks_iter = hunks
-            .iter()
-            .filter(|hunk| {
-                !((stage && hunk.secondary_status == DiffHunkSecondaryStatus::NoSecondaryHunk)
-                    || (!stage && hunk.secondary_status == DiffHunkSecondaryStatus::HasSecondaryHunk))
-            })
-            .peekable();
-
-        while let Some(hunk) = hunks_iter.next() {
-            let buffer_range = hunk.buffer_range.clone();
-            let diff_base_byte_range = hunk.diff_base_byte_range.clone();
-            pending.push(PendingHunk::new(buffer_range.clone(), diff_base_byte_range.clone(), version.clone(), sense));
-
-            // Advance unstaged_hunk_cursor to skip unstaged hunks before current hunk
-            let skipped_unstaged = unstaged_hunk_cursor.slice(&buffer_range.start, Bias::Left);
-
-            if let Some(unstaged_hunk) = skipped_unstaged.last() {
-                prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
-                prev_unstaged_hunk_buffer_end = unstaged_hunk.buffer_range.end.to_offset(buffer);
-            }
-
-            // Find where this hunk is in the index if it doesn't overlap
-            let mut buffer_offset_range = buffer_range.to_offset(buffer);
-            let start_overshoot = buffer_offset_range.start - prev_unstaged_hunk_buffer_end;
-            let mut index_start = prev_unstaged_hunk_base_text_end + start_overshoot;
-
-            loop {
-                // Merge this hunk with any overlapping unstaged hunks.
-                if let Some(unstaged_hunk) = unstaged_hunk_cursor.item() {
-                    let unstaged_hunk_offset_range = unstaged_hunk.buffer_range.to_offset(buffer);
-                    if unstaged_hunk_offset_range.start <= buffer_offset_range.end {
-                        prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
-                        prev_unstaged_hunk_buffer_end = unstaged_hunk_offset_range.end;
-
-                        index_start = index_start.min(unstaged_hunk.diff_base_byte_range.start);
-                        buffer_offset_range.start = buffer_offset_range.start.min(unstaged_hunk_offset_range.start);
-                        buffer_offset_range.end = buffer_offset_range.end.max(unstaged_hunk_offset_range.end);
-
-                        unstaged_hunk_cursor.next();
-                        continue;
-                    }
-                }
-
-                // If any unstaged hunks were merged, then subsequent acted-on hunks
-                // may now overlap this hunk. Merge them.
-                if let Some(next_hunk) = hunks_iter.peek() {
-                    let next_hunk_offset_range = next_hunk.buffer_range.to_offset(buffer);
-                    if next_hunk_offset_range.start <= buffer_offset_range.end {
-                        buffer_offset_range.end = buffer_offset_range.end.max(next_hunk_offset_range.end);
-                        let merged_hunk = hunks_iter.next().expect("peeked hunk exists");
-                        pending.push(PendingHunk::new(
-                            merged_hunk.buffer_range.clone(),
-                            merged_hunk.diff_base_byte_range.clone(),
-                            version.clone(),
-                            sense,
-                        ));
-                        continue;
-                    }
-                }
-
-                break;
-            }
-
-            let end_overshoot = buffer_offset_range.end.saturating_sub(prev_unstaged_hunk_buffer_end);
-            let index_end = prev_unstaged_hunk_base_text_end + end_overshoot;
-
-            // The buffer may have been edited since the diff was computed, so the overshoot mapping can exceed
-            // the index text (see `test_stage_all_with_stale_buffer`).
-            let index_end = index_end.min(index_text.len());
-            let index_start = index_start.min(index_end);
-            let index_byte_range = index_start..index_end;
-
-            let replacement_text: Arc<str> = if stage {
-                log::debug!("staging hunk {buffer_offset_range:?}");
-                Arc::from(buffer.text_for_range(buffer_offset_range).collect::<String>())
-            } else {
-                log::debug!("unstaging hunk {buffer_offset_range:?}");
-                Arc::from(head_text.chunks_in_range(diff_base_byte_range).collect::<String>())
-            };
-
-            // Distinct worktree hunks can project to touching index ranges; merge them so the edit list stays
-            // strictly disjoint, which pending-edit eviction relies on.
-            if let Some((last_range, last_text)) = edits.last_mut()
-                && index_byte_range.start <= last_range.end
-            {
-                last_range.end = index_byte_range.end;
-                let mut merged_text = String::with_capacity(last_text.len() + replacement_text.len());
-                merged_text.push_str(last_text);
-                merged_text.push_str(&replacement_text);
-                *last_text = Arc::from(merged_text);
-            } else {
-                edits.push((index_byte_range, replacement_text));
-            }
-        }
-
-        (Some(edits), pending)
+        compute_unstage_edits(
+            self.base_text_exists.then(|| self.base_text.as_rope()),
+            unstaged_diff.base_text_exists.then(|| unstaged_diff.base_text.as_rope()),
+            &unstaged_diff.hunks,
+            hunks,
+            buffer,
+        )
     }
 
     fn hunks_intersecting_range_impl<'a>(
@@ -874,6 +743,126 @@ impl BufferDiffSnapshot {
             })
         })
     }
+}
+
+fn compute_unstage_edits(
+    head_text: Option<&Rope>,
+    index_text: Option<&Rope>,
+    unstaged_hunks: &SumTree<InternalDiffHunk>,
+    hunks: &[DiffHunk],
+    buffer: &text::BufferSnapshot,
+) -> (Option<Vec<(Range<usize>, Arc<str>)>>, Vec<PendingHunk>) {
+    let sense = PendingSense::SetSecondaryStatus { stage: false };
+    let version = buffer.version().clone();
+
+    // A file missing from HEAD or the index is created or deleted in the index as a whole.
+    let (Some(head_text), Some(index_text)) = (head_text, index_text) else {
+        log::debug!("unstage all");
+        let index_range = 0..index_text.map_or(0, Rope::len);
+        let pending = vec![PendingHunk::new(
+            Anchor::min_max_range_for_buffer(buffer.buffer_id()),
+            index_range.clone(),
+            version,
+            sense,
+        )];
+        return (head_text.map(|head_text| vec![(index_range, Arc::from(head_text.to_string()))]), pending);
+    };
+
+    let mut unstaged_hunk_cursor = unstaged_hunks.cursor::<DiffHunkSummary>(buffer);
+    unstaged_hunk_cursor.next();
+
+    let mut prev_unstaged_hunk_buffer_end = 0;
+    let mut prev_unstaged_hunk_base_text_end = 0;
+    let mut edits = Vec::<(Range<usize>, Arc<str>)>::new();
+    let mut pending = Vec::<PendingHunk>::new();
+
+    // Skip hunks that are already unstaged.
+    let mut hunks_iter =
+        hunks.iter().filter(|hunk| hunk.secondary_status != DiffHunkSecondaryStatus::HasSecondaryHunk).peekable();
+
+    while let Some(hunk) = hunks_iter.next() {
+        let buffer_range = hunk.buffer_range.clone();
+        let diff_base_byte_range = hunk.diff_base_byte_range.clone();
+        pending.push(PendingHunk::new(buffer_range.clone(), diff_base_byte_range.clone(), version.clone(), sense));
+
+        // Advance unstaged_hunk_cursor to skip unstaged hunks before current hunk
+        let skipped_unstaged = unstaged_hunk_cursor.slice(&buffer_range.start, Bias::Left);
+
+        if let Some(unstaged_hunk) = skipped_unstaged.last() {
+            prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
+            prev_unstaged_hunk_buffer_end = unstaged_hunk.buffer_range.end.to_offset(buffer);
+        }
+
+        // Find where this hunk is in the index if it doesn't overlap
+        let mut buffer_offset_range = buffer_range.to_offset(buffer);
+        let start_overshoot = buffer_offset_range.start - prev_unstaged_hunk_buffer_end;
+        let mut index_start = prev_unstaged_hunk_base_text_end + start_overshoot;
+
+        loop {
+            // Merge this hunk with any overlapping unstaged hunks.
+            if let Some(unstaged_hunk) = unstaged_hunk_cursor.item() {
+                let unstaged_hunk_offset_range = unstaged_hunk.buffer_range.to_offset(buffer);
+                if unstaged_hunk_offset_range.start <= buffer_offset_range.end {
+                    prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
+                    prev_unstaged_hunk_buffer_end = unstaged_hunk_offset_range.end;
+
+                    index_start = index_start.min(unstaged_hunk.diff_base_byte_range.start);
+                    buffer_offset_range.start = buffer_offset_range.start.min(unstaged_hunk_offset_range.start);
+                    buffer_offset_range.end = buffer_offset_range.end.max(unstaged_hunk_offset_range.end);
+
+                    unstaged_hunk_cursor.next();
+                    continue;
+                }
+            }
+
+            // If any unstaged hunks were merged, then subsequent acted-on hunks
+            // may now overlap this hunk. Merge them.
+            if let Some(next_hunk) = hunks_iter.peek() {
+                let next_hunk_offset_range = next_hunk.buffer_range.to_offset(buffer);
+                if next_hunk_offset_range.start <= buffer_offset_range.end {
+                    buffer_offset_range.end = buffer_offset_range.end.max(next_hunk_offset_range.end);
+                    let merged_hunk = hunks_iter.next().expect("peeked hunk exists");
+                    pending.push(PendingHunk::new(
+                        merged_hunk.buffer_range.clone(),
+                        merged_hunk.diff_base_byte_range.clone(),
+                        version.clone(),
+                        sense,
+                    ));
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        let end_overshoot = buffer_offset_range.end.saturating_sub(prev_unstaged_hunk_buffer_end);
+        let index_end = prev_unstaged_hunk_base_text_end + end_overshoot;
+
+        // The buffer may have been edited since the diff was computed, so the overshoot mapping can exceed
+        // the index text.
+        let index_end = index_end.min(index_text.len());
+        let index_start = index_start.min(index_end);
+        let index_byte_range = index_start..index_end;
+
+        log::debug!("unstaging hunk {buffer_offset_range:?}");
+        let replacement_text: Arc<str> = Arc::from(head_text.chunks_in_range(diff_base_byte_range).collect::<String>());
+
+        // Distinct worktree hunks can project to touching index ranges; merge them so the edit list stays
+        // strictly disjoint, which pending-edit eviction relies on.
+        if let Some((last_range, last_text)) = edits.last_mut()
+            && index_byte_range.start <= last_range.end
+        {
+            last_range.end = index_byte_range.end;
+            let mut merged_text = String::with_capacity(last_text.len() + replacement_text.len());
+            merged_text.push_str(last_text);
+            merged_text.push_str(&replacement_text);
+            *last_text = Arc::from(merged_text);
+        } else {
+            edits.push((index_byte_range, replacement_text));
+        }
+    }
+
+    (Some(edits), pending)
 }
 
 fn compute_hunks(
@@ -1715,5 +1704,68 @@ impl DiffHunkStatus {
 
     pub const fn modified_none() -> Self {
         Self { kind: DiffHunkStatusKind::Modified, secondary: DiffHunkSecondaryStatus::NoSecondaryHunk }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The index after unstaging the HEAD-vs-buffer hunks that `rows` selects.
+    fn unstage(head: Option<&str>, index: Option<&str>, buffer: &str, rows: Range<u32>) -> Option<String> {
+        let buffer = text::Buffer::new(BufferId::new(1).unwrap(), buffer);
+        let buffer = buffer.snapshot();
+        let base = |text: Option<&str>| text.map(|text| (Arc::from(text), Rope::from(text)));
+        let unstaged_hunks = compute_hunks(base(index), buffer, None);
+        let unstaged_ranges = unstaged_hunks.iter().map(|hunk| hunk.buffer_range.to_point(buffer)).collect::<Vec<_>>();
+        let hunks = compute_hunks(base(head), buffer, None)
+            .iter()
+            .map(|hunk| {
+                let range = hunk.buffer_range.to_point(buffer);
+                DiffHunk {
+                    secondary_status: if unstaged_ranges.contains(&range) {
+                        DiffHunkSecondaryStatus::HasSecondaryHunk
+                    } else {
+                        DiffHunkSecondaryStatus::NoSecondaryHunk
+                    },
+                    range,
+                    buffer_range: hunk.buffer_range.clone(),
+                    diff_base_byte_range: hunk.diff_base_byte_range.clone(),
+                    buffer_word_diffs: Vec::new(),
+                    base_word_diffs: Vec::new(),
+                }
+            })
+            .filter(|hunk| rows.contains(&hunk.range.start.row))
+            .collect::<Vec<_>>();
+        let (head, index) = (head.map(Rope::from), index.map(Rope::from));
+        let (edits, _) = compute_unstage_edits(head.as_ref(), index.as_ref(), &unstaged_hunks, &hunks, buffer);
+        let mut index = index.map_or_default(|index| index.to_string());
+        for (range, text) in edits?.into_iter().rev() {
+            index.replace_range(range, &text);
+        }
+        Some(index)
+    }
+
+    #[test]
+    fn compute_unstage_edits_puts_head_text_back() {
+        let head = "a\nb\nc\nd\ne\n";
+        let staged = "a\nB\nc\nD\ne\n";
+        assert_eq!(unstage(Some(head), Some(staged), staged, 0..9).as_deref(), Some(head));
+        assert_eq!(unstage(Some(head), Some(staged), staged, 3..4).as_deref(), Some("a\nB\nc\nd\ne\n"));
+    }
+
+    #[test]
+    fn compute_unstage_edits_maps_past_unstaged_hunks() {
+        let head = "a\nb\nc\nd\ne\n";
+        // "new" and "B" are only in the worktree.
+        let edited = "new\na\nB\nc\nD\ne\n";
+        let index = "a\nb\nc\nD\ne\n";
+        assert_eq!(unstage(Some(head), Some(index), edited, 0..9).as_deref(), Some(head));
+    }
+
+    #[test]
+    fn compute_unstage_edits_handles_whole_files() {
+        assert_eq!(unstage(None, Some("a\n"), "a\n", 0..9), None);
+        assert_eq!(unstage(Some("a\n"), None, "a\n", 0..9).as_deref(), Some("a\n"));
     }
 }

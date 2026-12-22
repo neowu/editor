@@ -633,7 +633,7 @@ async fn read_text(file: &mut (dyn Read + Send)) -> Result<Option<String>, Excep
     while file.take(BLOCK_BYTES as u64).read_to_end(&mut bytes)? == BLOCK_BYTES {
         yield_now().await;
     }
-    let mut text = decode_text(bytes)?.text;
+    let mut text = decode_text(bytes)?;
     LineEnding::normalize(&mut text);
     Ok(Some(text))
 }

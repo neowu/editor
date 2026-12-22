@@ -51,7 +51,14 @@ struct LocalBufferStore {
 pub(crate) enum BufferStoreEvent {
     Added(Entity<Buffer>),
     Dropped(BufferId),
-    ChangedFilePath { buffer: Entity<Buffer>, old_file: Option<Arc<dyn language::File>> },
+    ChangedFilePath {
+        buffer: Entity<Buffer>,
+        old_file: Option<Arc<dyn language::File>>,
+    },
+    /// An editable file was opened whose bytes are not UTF-8.
+    OpenedNonUtf8 {
+        file_name: String,
+    },
 }
 
 #[derive(Default, Debug, Clone)]
@@ -77,12 +84,6 @@ impl LocalBufferStore {
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<(), Exception>> {
         let buffer = buffer_handle.read(cx);
-        if buffer.is_lossy() {
-            return Task::ready(Err(exception!(
-                "{} is not UTF-8, convert it to UTF-8 before saving",
-                path.as_unix_str()
-            )));
-        }
 
         let text = buffer.as_rope().clone();
         let line_ending = buffer.line_ending();
@@ -294,13 +295,15 @@ impl LocalBufferStore {
         let buffer_id = BufferId::from(reservation.entity_id().as_non_zero_u64());
         let load_file = worktree.update(cx, |worktree, cx| worktree.load_file(path.as_ref(), buffer_id, cx));
         cx.spawn(async move |this, cx| {
+            let mut is_utf8 = true;
             let buffer = match load_file.await {
-                Ok(loaded) => cx.insert_entity(reservation, |cx| {
-                    let capability = worktree_file_capability(&loaded.file, loaded.is_writable, cx);
-                    let mut buffer = Buffer::build(loaded.text, Some(loaded.file), capability, cx);
-                    buffer.set_lossy(loaded.is_lossy, cx);
-                    buffer
-                }),
+                Ok(loaded) => {
+                    is_utf8 = loaded.is_utf8;
+                    cx.insert_entity(reservation, |cx| {
+                        let capability = worktree_file_capability(&loaded.file, loaded.is_writable, cx);
+                        Buffer::build(loaded.text, Some(loaded.file), capability, cx)
+                    })
+                }
                 Err(IoException::NotFound(_)) => cx.insert_entity(reservation, |cx| {
                     let text_buffer = text::Buffer::new(buffer_id, "");
                     let mut buffer = Buffer::build(
@@ -320,10 +323,14 @@ impl LocalBufferStore {
                 if let Some(file) = File::from_dyn(buffer.read(cx).file()) {
                     let project_path = ProjectPath { worktree_id: file.worktree_id(cx), path: Arc::clone(&file.path) };
                     let entry_id = file.entry_id;
+                    let file_name = file.file_name(cx).to_owned();
                     this.path_to_buffer_id.insert(project_path, buffer_id);
                     let this = &mut this.local;
                     if let Some(entry_id) = entry_id {
                         this.local_buffer_ids_by_entry_id.insert(entry_id, buffer_id);
+                    }
+                    if !is_utf8 && !buffer.read(cx).read_only() {
+                        cx.emit(BufferStoreEvent::OpenedNonUtf8 { file_name });
                     }
                 }
 

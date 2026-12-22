@@ -1152,7 +1152,7 @@ impl LspStore {
                     );
                 }
             }
-            BufferStoreEvent::Dropped(_) => {}
+            BufferStoreEvent::Dropped(_) | BufferStoreEvent::OpenedNonUtf8 { .. } => {}
         }
     }
 

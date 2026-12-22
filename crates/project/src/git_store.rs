@@ -171,8 +171,8 @@ struct ParkedRepository {
 }
 
 fn decode_git_text(bytes: Vec<u8>) -> Result<String, Exception> {
-    let text = decode_text(bytes)?.text;
-    if !(!is_binary_content(text.as_bytes())) {
+    let text = decode_text(bytes)?;
+    if is_binary_content(text.as_bytes()) {
         return Err(exception!("Binary files are not supported"));
     }
     Ok(text)
@@ -1116,6 +1116,7 @@ impl GitStore {
             BufferStoreEvent::Dropped(buffer_id) => {
                 self.diffs.remove(buffer_id);
             }
+            BufferStoreEvent::OpenedNonUtf8 { .. } => {}
             BufferStoreEvent::ChangedFilePath { buffer, .. } => {
                 self.activate_parked_repositories_for_buffer(buffer, cx);
                 // A renamed buffer may now be tracked by a repository, so refresh an existing `BufferDiffState`.
@@ -2424,16 +2425,6 @@ impl Repository {
                     Ok(None) => false,
                     Err(_err) => false,
                 };
-                if content.as_ref().is_some_and(|content| content.contains(char::REPLACEMENT_CHARACTER)) {
-                    let index = backend.load_revisions(vec![format!(":{}", path.as_unix_str())]).await?;
-                    let file = fs.load_bytes(&abs_path).await.ok();
-                    if index.iter().flatten().chain(&file).any(|bytes| str::from_utf8(bytes).is_err()) {
-                        return Err(exception!(
-                            "{} is not UTF-8 on disk or in the index, stage the whole file instead of a hunk",
-                            path.as_unix_str()
-                        ));
-                    }
-                }
                 let content = content.map(String::into_bytes);
                 backend.set_index_text(path.clone(), content, Arc::clone(&environment), executable).await?;
             }
@@ -2775,27 +2766,17 @@ impl Repository {
         revision: Oid,
         cx: &App,
     ) -> Task<Result<(String, Blame), Exception>> {
-        let rx = self.send_job(None, {
-            let path = path.clone();
-            move |state, _| async move {
-                let RepositoryState { backend, .. } = state;
-                let content_task = backend.load_revisions(vec![format!("{revision}:{}", path.as_unix_str())]);
-                let blame_task = backend.blame_at_revision(path.clone(), revision);
-                let (mut contents, blame) = futures::try_join!(content_task, blame_task)?;
-                let content = contents.pop().flatten().ok_or_else(|| {
-                    exception!("cannot load {:?} at revision {revision}: the file is missing or binary", path.as_ref())
-                })?;
-                let content = decode_git_text(content)?;
-                Ok::<_, Exception>((content, blame))
-            }
+        let rx = self.send_job(None, move |state, _| async move {
+            let RepositoryState { backend, .. } = state;
+            let content_task = backend.load_revisions(vec![format!("{revision}:{}", path.as_unix_str())]);
+            let blame_task = backend.blame_at_revision(path.clone(), revision);
+            let (mut contents, blame) = futures::try_join!(content_task, blame_task)?;
+            let content = contents.pop().flatten().ok_or_else(|| {
+                exception!("cannot load {:?} at revision {revision}: the file is missing or binary", path.as_ref())
+            })?;
+            Ok::<_, Exception>((decode_git_text(content)?, blame))
         });
-        cx.background_spawn(async move {
-            let (content, blame) = rx.await??;
-            if !(!is_binary_content(content.as_bytes())) {
-                return Err(exception!("cannot blame binary file {:?} at revision {revision}", path.as_ref()));
-            }
-            Ok((content, blame))
-        })
+        cx.background_spawn(async move { rx.await? })
     }
 
     /// Bypasses the serial git job queue: blobs are content-addressed, so this read

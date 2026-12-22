@@ -256,10 +256,6 @@ impl Editor {
         self.detach_and_notify_err(task, window, cx);
     }
 
-    pub(crate) fn can_convert_file_to_utf8(&self, cx: &App) -> bool {
-        self.active_buffer(cx).is_some_and(|buffer| buffer.read(cx).is_lossy())
-    }
-
     pub(crate) fn convert_file_to_utf8(&mut self, _: &ConvertFileToUtf8, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(buffer) = self.active_buffer(cx) {
             let task = buffer.update(cx, |buffer, cx| buffer.convert_to_utf8(cx));

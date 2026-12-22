@@ -1305,8 +1305,18 @@ impl Project {
     }
 
     fn on_buffer_store_event(&mut self, _: Entity<BufferStore>, event: &BufferStoreEvent, cx: &mut Context<Self>) {
-        if let BufferStoreEvent::Added(buffer) = event {
-            self.register_buffer(buffer, cx);
+        match event {
+            BufferStoreEvent::Added(buffer) => self.register_buffer(buffer, cx),
+            // One id for all files, so a search that opens many of them leaves a single notice.
+            BufferStoreEvent::OpenedNonUtf8 { file_name } => cx.emit(Event::Toast {
+                notification_id: "not-utf8".into(),
+                message: format!(
+                    "{file_name} is not UTF-8. Run \"editor: convert file to utf8\" before editing it: \
+                     a save writes the \u{FFFD} characters over the original bytes."
+                ),
+                link: None,
+            }),
+            BufferStoreEvent::Dropped(_) | BufferStoreEvent::ChangedFilePath { .. } => {}
         }
     }
 

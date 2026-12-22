@@ -2266,13 +2266,18 @@ impl LineEnding {
     }
 
     pub fn normalize(text: &mut String) {
-        if let Cow::Owned(replaced) = LINE_SEPARATORS_REGEX.replace_all(text, "\n") {
+        if let Cow::Owned(replaced) = Self::normalized(text) {
             *text = replaced;
         }
     }
 
+    /// Borrows text that needs no change.
+    pub fn normalized(text: &str) -> Cow<'_, str> {
+        LINE_SEPARATORS_REGEX.replace_all(text, "\n")
+    }
+
     pub fn normalize_arc(text: Arc<str>) -> Arc<str> {
-        if let Cow::Owned(replaced) = LINE_SEPARATORS_REGEX.replace_all(&text, "\n") { replaced.into() } else { text }
+        if let Cow::Owned(replaced) = Self::normalized(&text) { replaced.into() } else { text }
     }
 
     /// Detection uses the first newline only; mixed line endings are not supported.
@@ -2312,6 +2317,12 @@ mod tests {
         let mut buffer = Buffer::new(BufferId::new(1).unwrap(), text);
         buffer.history.group_interval = Duration::ZERO;
         buffer
+    }
+
+    #[test]
+    fn normalized_copies_only_to_rewrite_line_endings() {
+        assert!(matches!(LineEnding::normalized("a\nb\n"), Cow::Borrowed("a\nb\n")));
+        assert_eq!(LineEnding::normalized("a\r\nb\rc\n"), "a\nb\nc\n");
     }
 
     #[test]

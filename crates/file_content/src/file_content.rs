@@ -39,28 +39,16 @@ pub fn read_byte_header(reader: &mut dyn Read) -> io::Result<(Vec<u8>, bool)> {
     Ok((header, false))
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct DecodedText {
-    pub text: String,
-    /// The bytes are not UTF-8, so writing `text` back would lose content.
-    pub is_lossy: bool,
-}
-
 /// Decodes a whole file as UTF-8, without its BOM.
 /// Fails when the bytes are classified as [`ByteContent::Binary`].
-pub fn decode_text(bytes: Vec<u8>) -> Result<DecodedText, Exception> {
-    let content = analyze_byte_content(&bytes);
-    if content == ByteContent::Binary {
+pub fn decode_text(bytes: Vec<u8>) -> Result<String, Exception> {
+    if analyze_byte_content(&bytes) == ByteContent::Binary {
         return Err(exception!("Binary files cannot be decoded into text"));
     }
     if bytes.starts_with(UTF8_BOM) {
-        let text = decode_utf8(strip_utf8_bom(&bytes));
-        return Ok(DecodedText { is_lossy: matches!(text, Cow::Owned(_)), text: text.into_owned() });
+        return Ok(decode_utf8(strip_utf8_bom(&bytes)).into_owned());
     }
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) => DecodedText { text, is_lossy: content.is_utf16() },
-        Err(error) => DecodedText { text: String::from_utf8_lossy(error.as_bytes()).into_owned(), is_lossy: true },
-    })
+    Ok(String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
 /// Owned only if `bytes` are not UTF-8.
@@ -80,7 +68,8 @@ pub fn incomplete_utf8_suffix_len(bytes: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
-/// Decodes text of any encoding, which macOS guesses. Damaged UTF-8 keeps its replacement characters.
+/// Decodes text of any encoding, which macOS guesses. UTF-8 stays as it is, and keeps a replacement character
+/// for each damaged part.
 pub fn convert_to_utf8(bytes: &[u8]) -> String {
     match analyze_byte_content(bytes) {
         ByteContent::Utf16Le => decode_utf16(bytes, true),
@@ -94,7 +83,10 @@ pub fn convert_to_utf8(bytes: &[u8]) -> String {
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
     let units = (0..).step_by(2).map_while(|offset| read_u16(bytes, offset, little_endian)).collect::<Vec<_>>();
-    let text = String::from_utf16_lossy(&units);
+    let mut text = String::from_utf16_lossy(&units);
+    if bytes.len() % 2 == 1 {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
     text.strip_prefix('\u{FEFF}').map(str::to_owned).unwrap_or(text)
 }
 
@@ -106,7 +98,7 @@ fn is_mostly_utf8(bytes: &[u8]) -> bool {
         valid += chunk.valid().chars().filter(|character| !character.is_ascii()).count();
         invalid += usize::from(!chunk.invalid().is_empty());
     }
-    valid > invalid
+    invalid == 0 || valid > invalid
 }
 
 fn decode_detected_encoding(bytes: &[u8]) -> Option<String> {
@@ -374,31 +366,23 @@ mod tests {
         text.encode_utf16().flat_map(to_bytes).collect()
     }
 
-    fn decode(bytes: &[u8]) -> (String, bool) {
-        let DecodedText { text, is_lossy } = decode_text(bytes.to_vec()).unwrap();
-        (text, is_lossy)
+    fn decode(bytes: &[u8]) -> String {
+        decode_text(bytes.to_vec()).unwrap()
     }
 
     #[test]
     fn decode_text_keeps_utf8() {
-        assert_eq!(decode(CHINESE.as_bytes()), (CHINESE.to_owned(), false));
-        assert_eq!(decode(b"\xEF\xBB\xBFa"), ("a".to_owned(), false));
-        assert_eq!(decode("a \u{FFFD}".as_bytes()), ("a \u{FFFD}".to_owned(), false));
+        assert_eq!(decode(CHINESE.as_bytes()), CHINESE);
+        assert_eq!(decode(b"\xEF\xBB\xBFa"), "a");
+        assert_eq!(decode("a \u{FFFD}".as_bytes()), "a \u{FFFD}");
         let log = "\x1b[32mINFO\x1b[0m é";
-        assert_eq!(decode(log.as_bytes()), (log.to_owned(), false));
+        assert_eq!(decode(log.as_bytes()), log);
     }
 
     #[test]
     fn decode_text_replaces_only_bad_bytes() {
-        assert_eq!(decode(b"\xC3\xA9 \xFF b"), ("é \u{FFFD} b".to_owned(), true));
-        assert_eq!(decode(b"\xEF\xBB\xBFa\xFF"), ("a\u{FFFD}".to_owned(), true));
-    }
-
-    #[test]
-    fn decode_text_marks_utf16_lossy() {
-        // Without a BOM, ASCII in UTF-16 is valid UTF-8.
-        assert!(decode(&utf16("hello world", u16::to_le_bytes)).1);
-        assert!(decode(&utf16("\u{FEFF}hello", u16::to_be_bytes)).1);
+        assert_eq!(decode(b"\xC3\xA9 \xFF b"), "é \u{FFFD} b");
+        assert_eq!(decode(b"\xEF\xBB\xBFa\xFF"), "a\u{FFFD}");
     }
 
     #[test]
@@ -443,18 +427,27 @@ mod tests {
             assert_eq!(convert_to_utf8(&utf16("hello wörld 🦀", to_bytes)), "hello wörld 🦀");
             assert_eq!(convert_to_utf8(&utf16("\u{FEFF}中文", to_bytes)), "中文");
         }
+        // Cut in the middle of the last code unit.
+        assert_eq!(convert_to_utf8(b"\xFF\xFEa\0b"), "a\u{FFFD}");
     }
 
     #[test]
     fn convert_to_utf8_keeps_damaged_utf8() {
         let damaged = [CHINESE.as_bytes(), b"\xFF\n"].concat();
         assert_eq!(convert_to_utf8(&damaged), format!("{CHINESE}\u{FFFD}\n"));
-        assert_eq!(convert_to_utf8(CHINESE.as_bytes()), CHINESE);
+    }
+
+    #[test]
+    fn convert_to_utf8_keeps_utf8() {
+        for text in [CHINESE, "", "plain ascii\n", "\x1b$B not ISO-2022-JP"] {
+            assert_eq!(convert_to_utf8(text.as_bytes()), text);
+        }
     }
 
     #[test]
     fn is_mostly_utf8_tells_damage_from_other_encodings() {
         assert!(is_mostly_utf8("é è \u{FFFD}".as_bytes()));
+        assert!(is_mostly_utf8(b"ascii"));
         assert!(!is_mostly_utf8(CHINESE_GBK));
         assert!(!is_mostly_utf8(b"ascii \xFF"));
     }

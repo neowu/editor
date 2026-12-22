@@ -55,7 +55,7 @@ gpui::actions!(
         pub ConvertToUpperCamelCase,
         /// Converts selected text to UPPERCASE.
         pub ConvertToUpperCase,
-        /// Converts a file in another encoding to UTF-8. Save to write it to disk.
+        /// Rereads a file in another encoding and converts it to UTF-8.
         pub ConvertFileToUtf8,
         /// Base64-encodes the selected text or word under cursor.
         pub ConvertToBase64,

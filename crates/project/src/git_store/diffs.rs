@@ -190,7 +190,6 @@ impl GitStore {
         }
         let buffer_snapshot = buffer.read(cx).snapshot();
         let buffer_id = buffer_snapshot.buffer_id();
-        let file_exists = buffer_snapshot.file().is_some_and(|file| file.disk_state().exists());
 
         let uncommitted_snapshot = uncommitted_diff.read(cx).snapshot(cx);
         let unstaged_snapshot =
@@ -203,13 +202,8 @@ impl GitStore {
         hunks.sort_by_key(|hunk| hunk.buffer_range.start.to_offset(&buffer_snapshot));
         hunks.dedup_by(|a, b| a.buffer_range.start == b.buffer_range.start);
 
-        let (index_edits, pending) = uncommitted_snapshot.compute_uncommitted_index_edits(
-            unstaged_snapshot,
-            false,
-            &hunks,
-            &buffer_snapshot,
-            file_exists,
-        );
+        let (index_edits, pending) =
+            uncommitted_snapshot.compute_unstage_edits(unstaged_snapshot, &hunks, &buffer_snapshot);
         drop(uncommitted_snapshot);
 
         let diff_state =

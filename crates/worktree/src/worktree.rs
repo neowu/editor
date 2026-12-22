@@ -137,8 +137,8 @@ pub struct LoadedFile {
     pub file: Arc<File>,
     pub text: text::Buffer,
     pub is_writable: bool,
-    /// The file is not UTF-8, so writing `text` back would lose content.
-    pub is_lossy: bool,
+    /// Otherwise `text` shows replacement characters, and saving it loses the original bytes.
+    pub is_utf8: bool,
 }
 
 pub struct LoadedBinaryFile {
@@ -969,7 +969,7 @@ impl Worktree {
                 return Err(exception!("File is too large to load").into());
             }
             let file = fs.open_sync(&abs_path)?;
-            let DecodedFile { text, line_ending, is_lossy } = decode_file(file, &abs_path).await?;
+            let DecodedFile { text, line_ending, is_utf8 } = decode_file(file, &abs_path).await?;
             let text = text::Buffer::new_normalized(buffer_id, line_ending, text);
             let is_writable = metadata.as_ref().is_some_and(|metadata| metadata.is_writable);
 
@@ -988,7 +988,7 @@ impl Worktree {
                 })
             };
 
-            Ok(LoadedFile { file, text, is_writable, is_lossy })
+            Ok(LoadedFile { file, text, is_writable, is_utf8 })
         })
     }
 
@@ -4749,8 +4749,8 @@ struct DecodedFile {
     text: Rope,
     /// Detected before normalizing.
     line_ending: LineEnding,
-    /// The file is not UTF-8, so writing `text` back would lose content.
-    is_lossy: bool,
+    /// UTF-16 is not, even where its bytes are valid UTF-8.
+    is_utf8: bool,
 }
 
 async fn decode_file(mut file: impl Read, abs_path: &Path) -> Result<DecodedFile, Exception> {
@@ -4763,22 +4763,20 @@ async fn decode_file(mut file: impl Read, abs_path: &Path) -> Result<DecodedFile
 
     let mut rope = Rope::new();
     let mut line_ending = None;
-    let mut is_lossy = content.is_utf16();
+    let mut is_utf8 = !content.is_utf16();
     let mut scratch = String::new();
     let mut pending = strip_utf8_bom(&prefix).to_vec();
-    let mut buf = vec![0_u8; STREAM_BLOCK_BYTES];
 
     loop {
         // Fill a whole block before decoding.
-        while !eof && pending.len() < STREAM_BLOCK_BYTES {
-            let n = file
-                .read(&mut buf)
+        if !eof {
+            let missing = STREAM_BLOCK_BYTES - pending.len();
+            let read = file
+                .by_ref()
+                .take(missing as u64)
+                .read_to_end(&mut pending)
                 .map_err(|error| exception!(source = error, "reading bytes of the file {abs_path:?}"))?;
-            if n == 0 {
-                eof = true;
-            } else {
-                pending.extend_from_slice(&buf[..n]);
-            }
+            eof = read < missing;
         }
 
         let mut emit_len = pending.len();
@@ -4788,7 +4786,7 @@ async fn decode_file(mut file: impl Read, abs_path: &Path) -> Result<DecodedFile
             emit_len -= usize::from(pending[..emit_len].ends_with(b"\r"));
         }
         let text = decode_utf8(&pending[..emit_len]);
-        is_lossy |= matches!(text, Cow::Owned(_));
+        is_utf8 &= matches!(text, Cow::Borrowed(_));
 
         // `LineEnding::detect` only inspects the first 1000 bytes, so the first
         // block gives the same answer the whole file would.
@@ -4800,7 +4798,7 @@ async fn decode_file(mut file: impl Read, abs_path: &Path) -> Result<DecodedFile
         pending.drain(..emit_len);
 
         if eof {
-            return Ok(DecodedFile { text: rope, line_ending: line_ending.unwrap_or_default(), is_lossy });
+            return Ok(DecodedFile { text: rope, line_ending: line_ending.unwrap_or_default(), is_utf8 });
         }
 
         yield_now().await;
@@ -4914,9 +4912,9 @@ mod tests {
         let fs = Fs::new(BackgroundExecutor::new(Arc::new(ThreadDispatcher)));
         let path = std::env::temp_dir().join(format!("worktree_decode_{name}_{}", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
-        let DecodedFile { text, line_ending, is_lossy } =
+        let DecodedFile { text, line_ending, is_utf8 } =
             block_on(decode_file(fs.open_sync(&path).unwrap(), &path)).unwrap();
-        assert!(!is_lossy);
+        assert!(is_utf8);
         block_on(fs.save(&path, &text, line_ending)).unwrap();
         let saved = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
@@ -4945,16 +4943,22 @@ mod tests {
 
     fn decode(bytes: &[u8]) -> (String, bool) {
         let file = block_on(decode_file(bytes, Path::new("a"))).unwrap();
-        (file.text.to_string(), file.is_lossy)
+        (file.text.to_string(), file.is_utf8)
     }
 
     #[test]
     fn decode_file_replaces_only_bad_bytes() {
-        assert_eq!(decode("中文 \u{FFFD}".as_bytes()), ("中文 \u{FFFD}".to_owned(), false));
-        assert_eq!(decode(b"\xE4\xB8\xAD \xFF\r\nb"), ("中 \u{FFFD}\nb".to_owned(), true));
+        assert_eq!(decode("中文 \u{FFFD}".as_bytes()), ("中文 \u{FFFD}".to_owned(), true));
+        assert_eq!(decode(b"\xE4\xB8\xAD \xFF\r\nb"), ("中 \u{FFFD}\nb".to_owned(), false));
         // Cut in the middle of the last character.
-        assert_eq!(decode(b"a\xE4\xB8"), ("a\u{FFFD}".to_owned(), true));
-        assert!(decode(b"\xFF\xFEa\0b\0").1);
+        assert_eq!(decode(b"a\xE4\xB8"), ("a\u{FFFD}".to_owned(), false));
+    }
+
+    #[test]
+    fn decode_file_tells_utf16_from_utf8() {
+        assert!(!decode(b"\xFF\xFEa\0b\0").1);
+        // Without a BOM, ASCII in UTF-16 is valid UTF-8.
+        assert!(!decode(b"h\0e\0l\0l\0o\0").1);
     }
 
     #[test]
@@ -4962,8 +4966,8 @@ mod tests {
         for (cut, joined) in [("🦀", "🦀"), ("\r\n", "\n")] {
             for offset in 1..=cut.len() {
                 let padding = "a".repeat(STREAM_BLOCK_BYTES - offset);
-                let (text, is_lossy) = decode(format!("{padding}{cut}b").as_bytes());
-                assert!(text == format!("{padding}{joined}b") && !is_lossy, "{cut:?} at {offset}");
+                let (text, is_utf8) = decode(format!("{padding}{cut}b").as_bytes());
+                assert!(text == format!("{padding}{joined}b") && is_utf8, "{cut:?} at {offset}");
             }
         }
     }
