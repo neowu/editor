@@ -54,6 +54,7 @@ name = "alacritty_terminal"
 version = "0.1.0"
 dependencies = [
  "arrayvec",
+ "async_macos",
  "base64",
  "bitflags",
  "libc",

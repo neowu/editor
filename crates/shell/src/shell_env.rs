@@ -8,6 +8,7 @@ use std::process;
 use std::ptr;
 
 use async_macos::command::Command;
+use async_macos::command::spawn_lock;
 use exception::Exception;
 use exception::exception;
 use rustc_hash::FxHashMap;
@@ -223,7 +224,10 @@ async fn spawn_and_read_fd(
     use std::io::Read as _;
     use std::process::Stdio;
 
-    let (mut reader, writer) = io::pipe()?;
+    let (mut reader, writer) = {
+        let _guard = spawn_lock();
+        io::pipe()?
+    };
 
     // The env is written to stdin or stdout, so the pipe can be wired up via std's stdio.
     let (stdin, stdout) = match child_fd {
@@ -246,11 +250,37 @@ async fn spawn_and_read_fd(
 mod tests {
     use std::env;
     use std::os::unix::process::ExitStatusExt as _;
+    use std::pin::pin;
+    use std::process;
     use std::process::ExitStatus;
+    use std::task::Context;
+    use std::task::Poll;
+    use std::task::Waker;
+    use std::thread;
+    use std::time::Duration;
 
     use super::ShellKind;
     use super::get_shell_safe_ed_path;
     use super::parse_env_output;
+    use super::spawn_and_read_fd;
+
+    #[test]
+    fn spawn_and_read_fd_separates_the_env_from_other_output() {
+        let mut command = process::Command::new("/bin/sh");
+        command.args(["-c", "echo env >&0; echo out; echo err >&2"]);
+        let mut future = pin!(spawn_and_read_fd(command, 0));
+        let mut cx = Context::from_waker(Waker::noop());
+        let (env, output) = loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(result) => break result.unwrap(),
+                Poll::Pending => thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        assert_eq!(env, b"env\n");
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"err\n");
+        assert!(output.status.success());
+    }
 
     #[test]
     fn shell_safe_ed_path_quotes_current_exe() {

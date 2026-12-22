@@ -81,6 +81,8 @@
 
 - Shows only changes: no tab bar, title, history, repository or branch name
   (the window header has them). Docked left, not configurable.
+- Until a repository's first scan finishes the empty panel says "Loading…", so
+  a slow or stuck scan doesn't look like a clean repository.
 - One list, no sections: tree view is the changed part of the file tree (the
   project diff follows the same order); flat view is sorted by path. The
   tree/flat toggle is session-wide, starting in tree view. Tree indent

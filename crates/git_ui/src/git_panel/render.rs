@@ -66,6 +66,7 @@ use gpui::relative;
 use gpui::uniform_list;
 use language::File;
 use project::git_store::Repository;
+use project::git_store::initial_head_scan_done;
 use smallvec::SmallVec;
 use time::OffsetDateTime;
 use ui::Button;
@@ -902,6 +903,9 @@ impl GitPanel {
             (Some(Ok(GitAccess::No)), Some(repository)) => self.render_unsafe_repo_ui(repository, cx),
             (Some(Err(error)), Some(_)) => Self::render_repository_error_ui(error),
             (_, None) => self.render_uninitialized_ui(cx),
+            (_, Some(repository)) if !initial_head_scan_done(repository.read(cx).scan_id) => {
+                Label::new("Loading…").color(Color::Muted).into_any_element()
+            }
             (_, Some(_)) => self.render_no_changes_ui(cx),
         };
 

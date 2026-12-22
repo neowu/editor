@@ -20,6 +20,7 @@ use std::process::Command;
 use std::ptr;
 use std::sync::Arc;
 
+use async_macos::command::spawn_lock;
 use libc::F_GETFL;
 use libc::F_SETFL;
 use libc::O_NONBLOCK;
@@ -212,7 +213,7 @@ fn openpty(mut winsize: libc::winsize) -> Result<(OwnedFd, OwnedFd), IoError> {
     }
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
 
-    // `openpty` cannot set CLOEXEC itself, so there is a window where a concurrent spawn inherits the fds.
+    // `openpty` cannot set CLOEXEC itself; `new` holds the spawn lock so no child inherits the fds in between.
     for fd in [&master, &slave] {
         let flags = unsafe { fcntl(fd.as_raw_fd(), libc::F_GETFD) };
         if flags == -1 || unsafe { fcntl(fd.as_raw_fd(), libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
@@ -230,6 +231,7 @@ pub fn new(
     window_id: u64,
     child_signal_mask: Option<SignalMask>,
 ) -> Result<Pty, IoError> {
+    let _guard = spawn_lock();
     let (master, slave) = openpty(window_size.to_winsize())?;
     let previous_mask = child_signal_mask.as_ref().map(SignalMask::set).transpose()?;
     let pty = from_fd(config, window_id, master, slave);

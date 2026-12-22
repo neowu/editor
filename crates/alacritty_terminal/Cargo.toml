@@ -8,6 +8,7 @@ doctest = false
 
 [dependencies]
 arrayvec = { version = "0", features = ["serde"] }
+async_macos.workspace = true
 base64.workspace = true
 bitflags = { workspace = true, features = ["serde"] }
 libc.workspace = true

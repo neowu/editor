@@ -3089,6 +3089,7 @@ async fn append_pattern_to_ignore_file(fs: Arc<Fs>, file_path: PathBuf, pattern:
 }
 
 /// The initial scan emits these at scan id 1; a fetch or push right after emits them at 2 without another scan.
+/// Outside an event, it tells whether both halves of the initial scan are in, so an empty status means no changes.
 pub const fn initial_head_scan_done(scan_id: u64) -> bool {
     scan_id > 1
 }
@@ -3272,7 +3273,11 @@ async fn compute_snapshot(
     log::debug!("new merge details: {merge_details:?}");
 
     this.update(cx, |this, cx| {
-        if conflicts_changed || statuses_by_path != this.snapshot.statuses_by_path {
+        // The initial scan always reports, so views waiting for it update in a clean repository too.
+        if !initial_head_scan_done(this.snapshot.scan_id)
+            || conflicts_changed
+            || statuses_by_path != this.snapshot.statuses_by_path
+        {
             cx.emit(RepositoryEvent::StatusesChanged);
         }
         if stash_entries != this.snapshot.stash_entries {
