@@ -9,6 +9,16 @@
 - Locks are sync (`parking_lot`) and never held across an `.await`: do the async work unlocked, then lock to apply. Work that must run in order is chained explicitly, not serialized by an async mutex. Async primitives are for waiting that is the point (the git object read `Semaphore`).
 - Prefer strict code over defensive design. A state unreachable by design panics (plain indexing, `unwrap`/`expect`) instead of taking a fallback branch; no untestable dead fallback code.
 
+## Modules
+
+- Dependencies inside a crate point one way: the crate root uses the feature modules, and those use small shared modules (`git_ui::file_list`). Siblings do not use each other in a circle (`cargo lint` rule `module_cycle`).
+- The crate root is the front door for other crates (private `mod`, `pub use` of what they need) and the place for code that connects two children. Keep that wiring to short functions; logic belongs in a child.
+- Inside the crate, import an item from the module that owns it, not through a root re-export, which only hides the dependency.
+- To break a circle, in order of preference: move the shared item down into a module both can use; move the function to the module that uses it; merge modules that always change together; connect them in the root; use an event or callback when the lower module should not know who reacts. Types that are truly mutually recursive (`gpui`'s `App` and `Window`) keep the circle with `// lint: expect(module_cycle)`.
+- Visibility is as narrow as it can be: private, then `pub(super)`, `pub(crate)`, `pub`. A child already sees its ancestors' private items.
+- Split by feature (`git_panel/staging.rs`), not by kind (a crate-wide `types.rs` or `utils.rs`).
+- Split a crate, not a module, for faster builds or a boundary the compiler enforces.
+
 ## Errors
 
 - `exception::Exception` is the error type for reporting; `anyhow` and `thiserror` are gone from the workspace. It is a stack of causes, each with a message and the location where it was raised. `{error}` is the messages of the stack, one per line, for anything shown to the user; `{error:#}` and `{error:?}` are the backtrace with locations, for the log.
