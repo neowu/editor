@@ -14,7 +14,6 @@ use crate::AtlasTextureId;
 use crate::AtlasTile;
 use crate::Background;
 use crate::Bounds;
-// lint: expect(module_cycle)
 use crate::ContentMask;
 use crate::Corners;
 use crate::Edges;
@@ -178,11 +177,9 @@ impl Scene {
 
     pub(crate) fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
         let mut primitive = primitive.into();
-        // lint: expect(module_cycle)
         let clipped_bounds = primitive.bounds().intersect(&primitive.content_mask().bounds);
 
         if clipped_bounds.is_empty() {
-            // lint: expect(module_cycle)
             self.pinned.clip(primitive.bounds(), &primitive.content_mask().bounds);
             return;
         }
@@ -253,7 +250,6 @@ impl Scene {
         for operation in &self.paint_operations[start..] {
             match operation {
                 PaintOperation::Primitive(primitive) => {
-                    // lint: expect(module_cycle)
                     cover(primitive.bounds().intersect(&primitive.content_mask().bounds));
                     match primitive {
                         Primitive::Shadow(shadow) => recording.shadows.push(*shadow),
@@ -437,7 +433,6 @@ impl SceneRecording {
 
 /// What [`append_moved`] reads and writes of a primitive, whatever its kind.
 trait Placed {
-    // lint: expect(module_cycle)
     fn placement(&mut self) -> (&mut DrawOrder, &mut Bounds<ScaledPixels>, &ContentMask<ScaledPixels>);
 }
 
@@ -452,7 +447,6 @@ macro_rules! impl_placed {
     )*};
 }
 
-// lint: expect(module_cycle)
 impl_placed!(Shadow, Quad, Path<ScaledPixels>, Underline, MonochromeSprite, PolychromeSprite);
 
 /// Appends `source` moved by `offset` with `order_shift` added to each order (wrapping, so it can lower
@@ -470,9 +464,7 @@ fn append_moved<T: Placed + Clone>(
         let mut primitive = primitive.clone();
         let (order, bounds, content_mask) = primitive.placement();
         *bounds = *bounds + offset;
-        // lint: expect(module_cycle)
         if bounds.intersect(&content_mask.bounds).is_empty() {
-            // lint: expect(module_cycle)
             pinned.clip(bounds, &content_mask.bounds);
             continue;
         }
@@ -514,7 +506,6 @@ impl Primitive {
         }
     }
 
-    // lint: expect(module_cycle)
     const fn content_mask(&self) -> &ContentMask<ScaledPixels> {
         match self {
             Primitive::Shadow(shadow) => &shadow.content_mask,
@@ -665,7 +656,6 @@ pub struct Quad {
     pub(crate) order: DrawOrder,
     pub(crate) border_style: BorderStyle,
     pub(crate) bounds: Bounds<ScaledPixels>,
-    // lint: expect(module_cycle)
     pub(crate) content_mask: ContentMask<ScaledPixels>,
     pub(crate) background: Background,
     pub(crate) border_color: Hsla,
@@ -685,7 +675,6 @@ pub struct Underline {
     pub(crate) order: DrawOrder,
     pub(crate) pad: u32, // align to 8 bytes
     pub(crate) bounds: Bounds<ScaledPixels>,
-    // lint: expect(module_cycle)
     pub(crate) content_mask: ContentMask<ScaledPixels>,
     pub(crate) color: Hsla,
     pub(crate) thickness: ScaledPixels,
@@ -705,7 +694,6 @@ pub struct Shadow {
     pub(crate) blur_radius: ScaledPixels,
     pub(crate) bounds: Bounds<ScaledPixels>,
     pub(crate) corner_radii: Corners<ScaledPixels>,
-    // lint: expect(module_cycle)
     pub(crate) content_mask: ContentMask<ScaledPixels>,
     pub(crate) color: Hsla,
     pub(crate) element_bounds: Bounds<ScaledPixels>,
@@ -818,7 +806,6 @@ pub struct MonochromeSprite {
     pub(crate) animation: u32,
     pub(crate) tile: AtlasTile,
     pub(crate) bounds: Bounds<ScaledPixels>,
-    // lint: expect(module_cycle)
     pub(crate) content_mask: ContentMask<ScaledPixels>,
     pub(crate) color: Hsla,
     pub(crate) transformation: TransformationMatrix,
@@ -857,7 +844,6 @@ pub struct PolychromeSprite {
     pub(crate) tile: AtlasTile,
     pub(crate) opacity: f32,
     pub(crate) bounds: Bounds<ScaledPixels>,
-    // lint: expect(module_cycle)
     pub(crate) content_mask: ContentMask<ScaledPixels>,
     pub(crate) corner_radii: Corners<ScaledPixels>,
 }
@@ -877,7 +863,6 @@ pub struct Path<P: Clone + Debug + Default + PartialEq> {
     id: PathId,
     pub order: DrawOrder,
     pub bounds: Bounds<P>,
-    // lint: expect(module_cycle)
     pub content_mask: ContentMask<P>,
     pub vertices: Vec<PathVertex<P>>,
     pub color: Background,
@@ -896,7 +881,6 @@ impl Path<Pixels> {
             start,
             current: start,
             bounds: Bounds { origin: start, size: Size::default() },
-            // lint: expect(module_cycle)
             content_mask: ContentMask::default(),
             color: Background::default(),
             contour_count: 0,
@@ -909,7 +893,6 @@ impl Path<Pixels> {
             id: self.id,
             order: self.order,
             bounds: self.bounds.scale(factor),
-            // lint: expect(module_cycle)
             content_mask: self.content_mask.scale(factor),
             vertices: self.vertices.iter().map(|vertex| vertex.scale(factor)).collect(),
             start: self.start.map(|start| start.scale(factor)),
@@ -931,11 +914,8 @@ impl Path<Pixels> {
             .union(&Bounds { origin: xy.1, size: Size::default() })
             .union(&Bounds { origin: xy.2, size: Size::default() });
 
-        // lint: expect(module_cycle)
         self.vertices.push(PathVertex { xy_position: xy.0, st_position: st.0, content_mask: ContentMask::default() });
-        // lint: expect(module_cycle)
         self.vertices.push(PathVertex { xy_position: xy.1, st_position: st.1, content_mask: ContentMask::default() });
-        // lint: expect(module_cycle)
         self.vertices.push(PathVertex { xy_position: xy.2, st_position: st.2, content_mask: ContentMask::default() });
     }
 }
@@ -945,7 +925,6 @@ where
     T: Clone + Debug + Default + PartialEq + PartialOrd + Add<T, Output = T> + Sub<Output = T>,
 {
     pub fn clipped_bounds(&self) -> Bounds<T> {
-        // lint: expect(module_cycle)
         self.bounds.intersect(&self.content_mask.bounds)
     }
 }
@@ -961,7 +940,6 @@ impl From<Path<ScaledPixels>> for Primitive {
 pub struct PathVertex<P: Clone + Debug + Default + PartialEq> {
     pub xy_position: Point<P>,
     pub st_position: Point<f32>,
-    // lint: expect(module_cycle)
     content_mask: ContentMask<P>,
 }
 
@@ -970,7 +948,6 @@ impl PathVertex<Pixels> {
         PathVertex {
             xy_position: self.xy_position.scale(factor),
             st_position: self.st_position,
-            // lint: expect(module_cycle)
             content_mask: self.content_mask.scale(factor),
         }
     }

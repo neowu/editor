@@ -4,9 +4,9 @@ use std::ops::Deref;
 
 use smallvec::SmallVec;
 
-use super::ContentMask;
 use super::Window;
 use crate::Bounds;
+use crate::ContentMask;
 use crate::CursorStyle;
 use crate::Pixels;
 

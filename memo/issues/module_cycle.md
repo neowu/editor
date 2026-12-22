@@ -1,7 +1,7 @@
 # Module cycles
 
 `cargo lint` rule `module_cycle`: sibling modules must not use each other in a circle. The sets below still do; each
-was silenced by marking the cheapest uses to cut with `// lint: expect(module_cycle)`, 670 lines in total. To work on
+was silenced by marking the cheapest uses to cut with `// lint: expect(module_cycle)`, 644 lines in total. To work on
 one, remove its markers and run `cargo lint`, which then prints the shortest circle.
 
 Most are one type whose `impl` is split across files that call each other (`Editor`, `GitPanel`, `Workspace`), or core
@@ -62,7 +62,7 @@ Cutting those needs the shared entry points in `editor.rs` or events in place of
 
 ## `gpui`
 
-27 modules, 36 uses marked on 560 lines.
+27 modules, 35 uses marked on 500 lines.
 
 Modules: `action_table`, `app`, `asset_cache`, `assets`, `bounds_tree`, `element`, `elements`, `executor`, `frame_stats`, `geometry`, `global`, `interactive`, `key_dispatch`, `keymap`, `platform`, `scene`, `scroll_axis_lock`, `style`, `styled`, `svg_renderer`, `tab_stop`, `taffy`, `text_system`, `ui_snapshot`, `util`, `view`, `window`.
 
@@ -90,9 +90,8 @@ Modules: `action_table`, `app`, `asset_cache`, `assets`, `bounds_tree`, `element
 | `platform` | `scene` | 3 | `Scene` |
 | `platform` | `window` | 27 | `Window`, `AnyWindowHandle`, `DEFAULT_WINDOW_SIZE`, `DispatchEventResult`, `has_pending_keystrokes`, `WindowControlArea` |
 | `scene` | `elements` | 5 | `Transformation`, `turned`, `into_matrix` |
-| `scene` | `window` | 17 | `ContentMask`, `bounds`, `scale` |
 | `style` | `styled` | 2 | `Styled` |
-| `style` | `window` | 12 | `ContentMask`, `Window`, `paint_quad`, `quad`, `rem_size`, `bounds` and 2 more |
+| `style` | `window` | 9 | `Window`, `paint_quad`, `quad`, `rem_size`, `paint_drop_shadows`, `paint_inset_shadows` |
 | `taffy` | `window` | 5 | `Window`, `scale_factor` |
 | `text_system` | `app` | 12 | `App`, `text_system` |
 | `text_system` | `platform` | 19 | `PlatformTextSystem`, `glyph_for_char`, `layout_line`, `add_fonts`, `all_font_names`, `font_id` and 6 more |

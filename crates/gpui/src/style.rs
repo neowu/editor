@@ -16,7 +16,6 @@ use crate::Background;
 use crate::BackgroundTag;
 use crate::BorderStyle;
 use crate::Bounds;
-// lint: expect(module_cycle)
 use crate::ContentMask;
 use crate::Corners;
 use crate::CornersRefinement;
@@ -464,7 +463,6 @@ impl Style {
 
     /// Get the content mask for this element style, based on the given bounds.
     /// If the element does not hide its overflow, this will return `None`.
-    // lint: expect(module_cycle)
     pub(crate) fn overflow_mask(&self, bounds: Bounds<Pixels>, rem_size: Pixels) -> Option<ContentMask<Pixels>> {
         if self.overflow == (Point { x: Overflow::Visible, y: Overflow::Visible }) {
             None
@@ -494,7 +492,6 @@ impl Style {
                 (false, false) => Bounds::from_corners(min, max),
             };
 
-            // lint: expect(module_cycle)
             Some(ContentMask { bounds })
         }
     }

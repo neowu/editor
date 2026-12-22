@@ -73,7 +73,6 @@ mod apple_build {
             gpui_dir.join("src/scene.rs"),
             gpui_dir.join("src/geometry.rs"),
             gpui_dir.join("src/color.rs"),
-            gpui_dir.join("src/window.rs"),
             gpui_dir.join("src/platform.rs"),
         ];
 

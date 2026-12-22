@@ -43,6 +43,7 @@ use crate::AsyncWindowContext;
 use crate::AvailableSpace;
 use crate::Bounds;
 use crate::Capslock;
+use crate::ContentMask;
 use crate::Context;
 use crate::CursorStyle;
 use crate::DispatchActionTable;
@@ -78,7 +79,6 @@ use crate::PromptButton;
 use crate::PromptLevel;
 // lint: expect(module_cycle)
 use crate::Render;
-use crate::ScaledPixels;
 use crate::Scene;
 use crate::SingleSubscriberSet;
 use crate::Size;
@@ -2596,27 +2596,6 @@ impl Window {
             cx.notify(current_view);
         })
         .detach();
-    }
-}
-
-/// Only rectangles for now; its own type leaves room for more complex shapes.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-#[repr(C)]
-pub struct ContentMask<P: Clone + Debug + Default + PartialEq> {
-    /// The bounds.
-    pub bounds: Bounds<P>,
-}
-
-impl ContentMask<Pixels> {
-    /// Scale the content mask's pixel units by the given scaling factor.
-    pub(crate) fn scale(&self, factor: f32) -> ContentMask<ScaledPixels> {
-        ContentMask { bounds: self.bounds.scale(factor) }
-    }
-
-    /// Intersect the content mask with the given content mask.
-    fn intersect(&self, other: &Self) -> Self {
-        let bounds = self.bounds.intersect(&other.bounds);
-        ContentMask { bounds }
     }
 }
 

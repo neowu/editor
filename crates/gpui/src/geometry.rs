@@ -775,6 +775,27 @@ impl<T: Clone + Debug + Default + PartialEq + Display + Add<T, Output = T>> Disp
     }
 }
 
+/// Only rectangles for now; its own type leaves room for more complex shapes.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct ContentMask<P: Clone + Debug + Default + PartialEq> {
+    /// The bounds.
+    pub bounds: Bounds<P>,
+}
+
+impl ContentMask<Pixels> {
+    /// Scale the content mask's pixel units by the given scaling factor.
+    pub(crate) fn scale(&self, factor: f32) -> ContentMask<ScaledPixels> {
+        ContentMask { bounds: self.bounds.scale(factor) }
+    }
+
+    /// Intersect the content mask with the given content mask.
+    pub(crate) fn intersect(&self, other: &Self) -> Self {
+        let bounds = self.bounds.intersect(&other.bounds);
+        ContentMask { bounds }
+    }
+}
+
 /// The edges of a box, such as padding or margin.
 #[derive(Refineable, Clone, Default, Debug, Eq, PartialEq)]
 #[refineable(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2100,6 +2121,7 @@ mod tests {
     use super::Anchor;
     use super::Axis;
     use super::Bounds;
+    use super::ContentMask;
     use super::Corners;
     use super::DefiniteLength;
     use super::DevicePixels;
@@ -2114,6 +2136,20 @@ mod tests {
     use super::px;
     use super::rems;
     use super::size;
+
+    #[test]
+    fn content_mask_intersects_and_scales_its_bounds() {
+        let mask = |x, y, width, height| ContentMask {
+            bounds: Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) },
+        };
+        let overlap = mask(0., 0., 10., 10.).intersect(&mask(4., 6., 10., 10.));
+        assert_eq!(overlap, mask(4., 6., 6., 4.));
+        assert!(mask(0., 0., 10., 10.).intersect(&mask(20., 0., 10., 10.)).bounds.is_empty());
+
+        let scaled = overlap.scale(2.);
+        assert_eq!(scaled.bounds.origin, point(ScaledPixels(8.), ScaledPixels(12.)));
+        assert_eq!(scaled.bounds.size, size(ScaledPixels(12.), ScaledPixels(8.)));
+    }
 
     #[test]
     fn pixels_hash_and_order_agree_with_equality_on_signed_zero() {

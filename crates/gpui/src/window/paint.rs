@@ -6,7 +6,6 @@ use exception::Exception;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::ContentMask;
 use super::Window;
 use crate::App;
 use crate::AtlasTile;
@@ -14,6 +13,7 @@ use crate::Background;
 use crate::BorderStyle;
 use crate::Bounds;
 use crate::BoxShadow;
+use crate::ContentMask;
 use crate::Corners;
 use crate::DevicePixels;
 use crate::Edges;
