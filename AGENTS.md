@@ -1,6 +1,6 @@
 # Overview
 
-this is Zed fork and trim down everything i don't need
+this is code editor origins from Zed but vasty different now, it focuses on simplicity, efficiency and high performance 
 
 # code style
 
