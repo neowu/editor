@@ -58,9 +58,8 @@ fn is_foreground_job(foreground: Pid, foreground_parent: Option<Pid>, child: Pid
     foreground != child && !(child_name == "login" && foreground_parent == Some(child))
 }
 
-/// Whether the foreground job runs a command, going by the last shell integration mark
-/// received while it held the foreground. A job that sent none (or only the host shell's
-/// marks, sent before the job took over) counts as running.
+/// Goes by the last shell integration mark received while the job held the foreground.
+/// A job that sent none counts as running: any earlier mark is the host shell's.
 fn job_runs_command(foreground: Pid, mark: Option<(Pid, PromptMark)>) -> bool {
     match mark {
         Some((pid, mark)) if pid == foreground => mark == PromptMark::CommandStart,

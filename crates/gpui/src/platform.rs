@@ -566,8 +566,10 @@ pub struct PlatformInputHandler {
 
 /// Text from an input method arrives without a key down that carries a character, so the pointer is
 /// hidden here. Empty text is a cancelled or cleared composition.
+// lint: expect(module_cycle)
 fn hide_pointer_for_text_input(text: &str, cx: &App) {
     if text_input_hides_pointer(text) {
+        // lint: expect(module_cycle)
         cx.platform.hide_cursor_until_mouse_moves();
     }
 }
