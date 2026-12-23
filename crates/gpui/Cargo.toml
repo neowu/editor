@@ -2,7 +2,6 @@
 name = "gpui"
 version = "0.2.2"
 edition.workspace = true
-repository = "https://github.com/zed-industries/zed"
 
 [lib]
 doctest = false
@@ -16,14 +15,14 @@ futures.workspace = true
 gpui_macros.workspace = true
 image.workspace = true
 log.workspace = true
-lru = "0.19"
-lyon = "1.0"
+lru = "0"
+lyon = "1"
 parking_lot.workspace = true
 raw-window-handle.workspace = true
 refineable.workspace = true
 regex = { workspace = true, default-features = true }
 resvg = {
-  version = "0.51",
+  version = "0",
   default-features = false,
   features = [
     "memmap-fonts",
@@ -35,6 +34,7 @@ resvg = {
 rustc-hash.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+skrifa = { version = "0", default-features = false, features = ["std"] }
 slotmap.workspace = true
 smallvec.workspace = true
 smol_str = { version = "0", default-features = false, features = ["serde"] }
@@ -50,7 +50,6 @@ taffy = {
     "taffy_tree",
   ]
 }
-skrifa = { version = "0.50", default-features = false, features = ["std"] }
 usvg = { version = "0", default-features = false }
 util.workspace = true
 
