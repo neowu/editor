@@ -44,7 +44,6 @@ objc2-app-kit = {
     "NSView",
     "NSVisualEffectView",
     "NSWindow",
-    "NSWorkspace",
     "block2",
     "objc2-core-foundation",
     "objc2-quartz-core",
@@ -53,7 +52,7 @@ objc2-app-kit = {
 objc2-core-foundation = { workspace = true, features = ["CFArray", "CFAttributedString", "CFBase", "CFCGTypes", "CFData", "CFDictionary", "CFLocale", "CFNumber", "CFPreferences", "CFRunLoop", "CFString", "std"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGDirectDisplay", "CGError", "CGFont", "CGImage", "CGRemoteOperation", "std"] }
 objc2-core-text = { version = "0.3.2", default-features = false, features = ["CTFont", "CTFontCollection", "CTFontDescriptor", "CTFontTraits", "CTLine", "CTRun", "CTStringAttributes", "objc2-core-graphics", "std"] }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSError", "NSKeyedArchiver", "NSNotification", "NSOperation", "NSProcessInfo", "NSRange", "NSRunLoop", "NSString", "NSThread", "block2"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSError", "NSKeyedArchiver", "NSOperation", "NSProcessInfo", "NSRange", "NSRunLoop", "NSString", "NSThread", "block2"] }
 objc2-io-surface = { version = "0.3.2", default-features = false, features = ["IOSurfaceRef", "objc2", "objc2-core-foundation", "std"] }
 objc2-metal = {
   version = "0.3.2",

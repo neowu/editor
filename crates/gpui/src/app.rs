@@ -207,8 +207,6 @@ pub struct App {
     /// The connected displays, as of the platform's last display change
     /// notification.
     displays: FxHashMap<DisplayId, Option<Duration>>,
-    system_sleep_observers: SingleSubscriberSet<Handler>,
-    system_wake_observers: SingleSubscriberSet<Handler>,
     release_listeners: SubscriberSet<EntityId, ReleaseListener>,
     pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
     quit_observers: SingleSubscriberSet<QuitHandler>,
@@ -293,8 +291,6 @@ impl App {
                 release_listeners: SubscriberSet::new(),
                 // Read in `run`, and again by a window that finds its display unknown.
                 displays: FxHashMap::default(),
-                system_sleep_observers: SingleSubscriberSet::new(),
-                system_wake_observers: SingleSubscriberSet::new(),
                 global_observers: SubscriberSet::new(),
                 quit_observers: SingleSubscriberSet::new(),
                 layout_id_buffer: Vec::default(),
@@ -317,26 +313,6 @@ impl App {
             move || {
                 if let Some(app) = app.upgrade() {
                     app.borrow_mut().displays_changed();
-                }
-            }
-        }));
-
-        platform.on_system_sleep(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
-                    cx.system_sleep_observers.clone().retain(move |callback| (callback)(cx));
-                }
-            }
-        }));
-
-        platform.on_system_wake(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
-                    cx.system_wake_observers.clone().retain(move |callback| (callback)(cx));
                 }
             }
         }));

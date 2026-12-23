@@ -59,9 +59,6 @@ use objc2_app_kit::NSModalResponseOK;
 use objc2_app_kit::NSOpenPanel;
 use objc2_app_kit::NSResponder;
 use objc2_app_kit::NSSavePanel;
-use objc2_app_kit::NSWorkspace;
-use objc2_app_kit::NSWorkspaceDidWakeNotification;
-use objc2_app_kit::NSWorkspaceWillSleepNotification;
 use objc2_core_foundation::CFRunLoop;
 use parking_lot::Mutex;
 
@@ -186,16 +183,6 @@ define_class!(
             on_screen_parameters_change(self, notification);
         }
 
-        #[unsafe(method(onSystemSleep:))]
-        fn on_system_sleep_(&self, notification: id) {
-            on_system_sleep(self, notification);
-        }
-
-        #[unsafe(method(onSystemWake:))]
-        fn on_system_wake_(&self, notification: id) {
-            on_system_wake(self, notification);
-        }
-
         // Without this the system hides banners while the app is frontmost.
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
         fn will_present_notification(&self, _center: id, _notification: id, completion: &DynBlock<dyn Fn(NSUInteger)>) {
@@ -225,9 +212,6 @@ struct MacPlatformState {
     reopen: Option<Box<dyn FnMut()>>,
     notification_clicked: Option<Box<dyn FnMut(String)>>,
     on_displays_changed: Option<Box<dyn FnMut()>>,
-    on_system_sleep: Option<Box<dyn FnMut()>>,
-    on_system_wake: Option<Box<dyn FnMut()>>,
-    system_power_observers_registered: bool,
     quit: Option<Box<dyn FnMut() -> bool>>,
     menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
     validate_menu_command: Option<Box<dyn FnMut(&dyn Action) -> bool>>,
@@ -300,9 +284,6 @@ impl MacPlatform {
             finish_launching: None,
             dock_menu: None,
             on_displays_changed: None,
-            on_system_sleep: None,
-            on_system_wake: None,
-            system_power_observers_registered: false,
             cursor_visible: Arc::new(AtomicBool::new(true)),
         });
         Self(state, marker)
@@ -458,25 +439,6 @@ impl MacPlatform {
                     item
                 }
             }
-        }
-    }
-
-    // Before the app finishes launching there is no delegate yet;
-    // `did_finish_launching` registers the observers then.
-    fn ensure_system_power_observers(&self) {
-        if self.0.lock().system_power_observers_registered {
-            return;
-        }
-
-        // Created through `GPUIApplication`, or `run` finds a plain `NSApplication` without the
-        // `platform` ivar. SAFETY: registered on first use; returns a live NSApplication.
-        let delegate = unsafe {
-            let app: id = msg_send![GPUIApplication::class(), sharedApplication];
-            (*(app as *const NSApplication)).delegate()
-        };
-        if let Some(delegate) = delegate {
-            register_system_power_observers(delegate.as_ref());
-            self.0.lock().system_power_observers_registered = true;
         }
     }
 }
@@ -817,16 +779,6 @@ impl Platform for MacPlatform {
         self.0.lock().validate_menu_command = Some(callback);
     }
 
-    fn on_system_sleep(&self, callback: Box<dyn FnMut()>) {
-        self.0.lock().on_system_sleep = Some(callback);
-        self.ensure_system_power_observers();
-    }
-
-    fn on_system_wake(&self, callback: Box<dyn FnMut()>) {
-        self.0.lock().on_system_wake = Some(callback);
-        self.ensure_system_power_observers();
-    }
-
     fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
         unsafe {
             let app: id = msg_send![GPUIApplication::class(), sharedApplication];
@@ -965,43 +917,10 @@ fn did_finish_launching(this: &AnyObject, _: id) {
 
         notification::set_delegate(this);
 
-        let observer = this;
-        let platform = get_mac_platform(this);
-        let callback = {
-            let mut state = platform.0.lock();
-            if (state.on_system_sleep.is_some() || state.on_system_wake.is_some())
-                && !state.system_power_observers_registered
-            {
-                register_system_power_observers(observer);
-                state.system_power_observers_registered = true;
-            }
-            state.finish_launching.take()
-        };
+        let callback = get_mac_platform(this).0.lock().finish_launching.take();
         if let Some(callback) = callback {
             callback();
         }
-    }
-}
-
-/// `observer` must be the app delegate, whose class declares `onSystemSleep:`
-/// and `onSystemWake:` (see `GPUIApplicationDelegate`).
-fn register_system_power_observers(observer: &AnyObject) {
-    let center = NSWorkspace::sharedWorkspace().notificationCenter();
-    // SAFETY: both selectors are declared on the delegate class with the
-    // notification-handler signature these observers are invoked with.
-    unsafe {
-        center.addObserver_selector_name_object(
-            observer,
-            sel!(onSystemSleep:),
-            Some(NSWorkspaceWillSleepNotification),
-            None,
-        );
-        center.addObserver_selector_name_object(
-            observer,
-            sel!(onSystemWake:),
-            Some(NSWorkspaceDidWakeNotification),
-            None,
-        );
     }
 }
 
@@ -1066,50 +985,6 @@ fn on_screen_parameters_change(this: &AnyObject, _: id) {
     let platform_ptr = ptr::from_ref::<MacPlatform>(platform) as *mut c_void;
     unsafe {
         DispatchQueue::main().exec_async_f(platform_ptr, on_screen_parameters_change);
-    }
-}
-
-// Deferred like the wake notification; the main run loop keeps running well over a frame after
-// observers return, so the block runs before suspension.
-fn on_system_sleep(this: &AnyObject, _: id) {
-    extern "C" fn on_system_sleep(context: *mut c_void) {
-        // SAFETY: context is the MacPlatform pointer queued above.
-        let platform = unsafe { &*(context as *const MacPlatform) };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.on_system_sleep.take() {
-            drop(lock);
-            callback();
-            platform.0.lock().on_system_sleep.get_or_insert(callback);
-        }
-    }
-
-    // SAFETY: this is the registered app delegate carrying the platform ivar.
-    let platform = unsafe { get_mac_platform(this) };
-    let platform_ptr = ptr::from_ref::<MacPlatform>(platform) as *mut c_void;
-    // SAFETY: platform lives for the process lifetime while callbacks are registered.
-    unsafe {
-        DispatchQueue::main().exec_async_f(platform_ptr, on_system_sleep);
-    }
-}
-
-fn on_system_wake(this: &AnyObject, _: id) {
-    extern "C" fn on_system_wake(context: *mut c_void) {
-        // SAFETY: context is the MacPlatform pointer queued above.
-        let platform = unsafe { &*(context as *const MacPlatform) };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.on_system_wake.take() {
-            drop(lock);
-            callback();
-            platform.0.lock().on_system_wake.get_or_insert(callback);
-        }
-    }
-
-    // SAFETY: this is the registered app delegate carrying the platform ivar.
-    let platform = unsafe { get_mac_platform(this) };
-    let platform_ptr = ptr::from_ref::<MacPlatform>(platform) as *mut c_void;
-    // SAFETY: platform lives for the process lifetime while callbacks are registered.
-    unsafe {
-        DispatchQueue::main().exec_async_f(platform_ptr, on_system_wake);
     }
 }
 
