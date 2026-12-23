@@ -11,14 +11,13 @@
 
 ## Modules
 
-- Dependencies inside a crate point one way: the crate root uses the feature modules, and those use small shared modules (`file_list` in `git_ui`). Siblings do not use each other in a circle (`cargo lint` rule `module_cycle`).
-- The crate root is the front door for other crates (private `mod`, `pub use` of what they need). No module uses an item the root defines (`crate_root_use`): a shared type goes to the module that owns the concept, or to one of its own (`workspace_mode`).
-- When a crate is built around a type its modules implement or hold in turn (`Editor`, `Project`, `Workspace`), `lib.rs` is only `mod editor; pub use editor::*;`, and the modules are children of `editor`. Uses between a module and its descendants are not a circle, so this needs no markers.
-- A private import names an item where it is defined; from outside a module, use that module's re-export (`direct_import`).
-- To break a circle, in order of preference: move the shared item down into a module both can use; move the function to the module that uses it; merge modules that always change together; use an event or callback when the lower module should not know who reacts. Types that are truly mutually recursive (`gpui`'s `App` and `Window`) keep the circle with `// lint: expect(module_cycle)`.
-- Visibility is as narrow as it can be: private, then `pub(super)`, `pub(crate)`, `pub`. A child already sees its ancestors' private items.
-- Split by feature (`git_panel/staging.rs`), not by kind (a crate-wide `types.rs` or `utils.rs`).
-- Split a crate, not a module, for faster builds or a boundary the compiler enforces.
+- Organize modules by feature or responsibility, and keep closely related types together. Use layers within a feature when they clarify dependency direction.
+- Point dependencies toward more fundamental concepts, e.g. `web → service → domain`.
+- Keep the crate root and parent modules to short wiring above the modules they coordinate. A child returns its outcome instead of calling back into the parent's orchestration.
+- A parent can own a type and its private state, with children implementing parts of it in separate `impl` blocks.
+- Keep shared logic with the concept that owns it. Extract a named sibling when it is an independent concept, not a `utils`.
+- Break a cycle by revisiting ownership, merging inseparable concepts, extracting a shared concept or moving coordination up. Use a callback or trait when control flow must cross the dependency direction.
+- Split a crate when dependency isolation, a compiler-enforced boundary or a build benefit justifies the cost.
 
 ## Errors
 
