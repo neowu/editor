@@ -124,8 +124,8 @@ pub use text_diff::text_diff;
 pub use text_diff::word_diff_ranges;
 pub use worktree_id::WorktreeId;
 
-pub use crate::diagnostic_set::DiagnosticSet;
-pub use crate::language_settings::IndentGuideSettings;
+pub use crate::language::diagnostic_set::DiagnosticSet;
+pub use crate::language::language_settings::IndentGuideSettings;
 
 #[expect(clippy::match_same_arms, reason = "lookup table, unknown kinds map to Null")]
 pub const fn lsp_to_symbol_kind(kind: lsp_types::SymbolKind) -> SymbolKind {

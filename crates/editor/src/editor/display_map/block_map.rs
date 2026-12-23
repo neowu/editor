@@ -1,0 +1,2464 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::cmp;
+use std::cmp::Ordering;
+use std::collections::Bound;
+use std::fmt;
+use std::fmt::Debug;
+use std::fmt::Formatter;
+use std::iter;
+use std::ops::Deref;
+use std::ops::DerefMut;
+use std::ops::Not as _;
+use std::ops::Range;
+use std::ops::RangeBounds;
+use std::ops::RangeInclusive;
+use std::str;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::SeqCst;
+
+use gpui::AnyElement;
+use gpui::App;
+use gpui::CursorStyle;
+use gpui::Element as _;
+use gpui::ElementId;
+use gpui::EntityId;
+use gpui::InteractiveElement as _;
+use gpui::IntoElement as _;
+use gpui::ParentElement as _;
+use gpui::Pixels;
+use gpui::Styled as _;
+use gpui::Window;
+use gpui::div;
+use gpui::pattern_slash;
+use language::LanguageAwareStyling;
+use multi_buffer::Anchor;
+use multi_buffer::ExcerptBoundaryInfo;
+use multi_buffer::MultiBuffer;
+use multi_buffer::MultiBufferOffset;
+use multi_buffer::MultiBufferPoint;
+use multi_buffer::MultiBufferRow;
+use multi_buffer::MultiBufferSnapshot;
+use multi_buffer::RowInfo;
+use multi_buffer::ToOffset as _;
+use multi_buffer::ToPoint as _;
+use parking_lot::Mutex;
+use rope::Point;
+use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
+use sum_tree::Bias;
+use sum_tree::ContextLessSummary as _;
+use sum_tree::Dimensions;
+use sum_tree::SumTree;
+use sum_tree::TreeMap;
+use text::BufferId;
+use text::Edit;
+use text::Patch;
+
+use super::Highlights;
+use super::fold_map::Chunk;
+use super::wrap_map;
+use super::wrap_map::WrapEdit;
+use super::wrap_map::WrapPatch;
+use super::wrap_map::WrapPoint;
+use super::wrap_map::WrapSnapshot;
+use crate::editor::GutterDimensions;
+use crate::editor::display_map::Companion;
+use crate::editor::display_map::dimensions::RowDelta;
+use crate::editor::display_map::dimensions::impl_for_row_types;
+use crate::editor::display_map::wrap_map::WrapRow;
+
+const NEWLINES: &[u8; rope::Chunk::MASK_BITS] = &[b'\n'; _];
+
+pub(crate) struct BlockMap {
+    pub(super) wrap_snapshot: RefCell<WrapSnapshot>,
+    next_block_id: AtomicUsize,
+    custom_blocks: Vec<Arc<CustomBlock>>,
+    custom_blocks_by_id: TreeMap<CustomBlockId, Arc<CustomBlock>>,
+    transforms: RefCell<SumTree<Transform>>,
+    buffer_header_height: u32,
+    excerpt_header_height: u32,
+    pub(super) folded_buffers: FxHashSet<BufferId>,
+    buffers_with_disabled_headers: FxHashSet<BufferId>,
+    pub(super) deferred_edits: Cell<Patch<WrapRow>>,
+}
+
+pub(crate) struct BlockMapWriter<'a> {
+    block_map: &'a mut BlockMap,
+    companion: Option<BlockMapWriterCompanion<'a>>,
+}
+
+/// Auxiliary data needed when modifying a BlockMap whose parent DisplayMap has a companion.
+struct BlockMapWriterCompanion<'a> {
+    display_map_id: EntityId,
+    companion_wrap_snapshot: WrapSnapshot,
+    companion: &'a Companion,
+    inverse: Option<BlockMapInverseWriter<'a>>,
+}
+
+struct BlockMapInverseWriter<'a> {
+    companion_multibuffer: &'a MultiBuffer,
+    companion_writer: Box<BlockMapWriter<'a>>,
+}
+
+#[derive(Clone)]
+pub struct BlockSnapshot {
+    pub(super) wrap_snapshot: WrapSnapshot,
+    transforms: SumTree<Transform>,
+    custom_blocks_by_id: TreeMap<CustomBlockId, Arc<CustomBlock>>,
+    pub(super) buffer_header_height: u32,
+    excerpt_header_height: u32,
+    buffers_with_disabled_headers: FxHashSet<BufferId>,
+}
+
+impl Deref for BlockSnapshot {
+    type Target = WrapSnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.wrap_snapshot
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CustomBlockId(usize);
+
+impl From<CustomBlockId> for ElementId {
+    fn from(val: CustomBlockId) -> Self {
+        val.0.into()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SpacerId(usize);
+
+/// A zero-indexed point in a text buffer consisting of a row and column
+/// adjusted for inserted blocks, wrapped rows, tabs, folds and inlays.
+#[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialOrd, PartialEq)]
+pub(crate) struct BlockPoint(pub(crate) Point);
+
+#[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialOrd, PartialEq)]
+pub(crate) struct BlockRow(pub(crate) u32);
+
+impl_for_row_types! {
+    BlockRow => RowDelta
+}
+
+impl BlockRow {
+    const fn saturating_sub(self, other: RowDelta) -> BlockRow {
+        BlockRow(self.0.saturating_sub(other.0))
+    }
+}
+
+impl BlockPoint {
+    const fn row(self) -> BlockRow {
+        BlockRow(self.0.row)
+    }
+
+    pub(crate) const fn new(row: BlockRow, column: u32) -> Self {
+        Self(Point::new(row.0, column))
+    }
+}
+
+/// Streaming [`BlockSnapshot::to_block_point`]; wrap points must be non-decreasing.
+pub(crate) struct BlockPointCursor<'a> {
+    snapshot: &'a BlockSnapshot,
+    cursor: sum_tree::Cursor<'a, 'static, Transform, Dimensions<WrapRow, BlockRow>>,
+}
+
+impl BlockPointCursor<'_> {
+    /// Resets the cursor to the start so it can seek backward again.
+    pub(crate) fn reset(&mut self) {
+        self.cursor.reset();
+    }
+
+    pub(crate) fn map(&mut self, wrap_point: WrapPoint) -> BlockPoint {
+        let cursor = &mut self.cursor;
+        if cursor.did_seek() {
+            cursor.seek_forward(&wrap_point.row(), Bias::Right);
+        } else {
+            cursor.seek(&wrap_point.row(), Bias::Right);
+        }
+        if let Some(transform) = cursor.item() {
+            if transform.block.is_some() {
+                BlockPoint::new(cursor.start().1, 0)
+            } else {
+                let input_start = Point::new(cursor.start().0.0, 0);
+                let output_start = Point::new(cursor.start().1.0, 0);
+                let input_overshoot = wrap_point.0 - input_start;
+                BlockPoint(output_start + input_overshoot)
+            }
+        } else {
+            self.snapshot.max_point()
+        }
+    }
+}
+
+pub type RenderBlock = Arc<dyn Send + Sync + Fn(&mut BlockContext) -> AnyElement>;
+
+/// Where to place a block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BlockPlacement<T> {
+    /// Place the block above the given position.
+    Above(T),
+    /// Place the block below the given position.
+    Below(T),
+    /// Place the block next the given position.
+    Near(T),
+    /// Replace the given range of positions with the block.
+    Replace(RangeInclusive<T>),
+}
+
+impl<T> BlockPlacement<T> {
+    const fn start(&self) -> &T {
+        match self {
+            BlockPlacement::Above(position) | BlockPlacement::Below(position) | BlockPlacement::Near(position) => {
+                position
+            }
+            BlockPlacement::Replace(range) => range.start(),
+        }
+    }
+
+    const fn end(&self) -> &T {
+        match self {
+            BlockPlacement::Above(position) | BlockPlacement::Below(position) | BlockPlacement::Near(position) => {
+                position
+            }
+            BlockPlacement::Replace(range) => range.end(),
+        }
+    }
+
+    const fn tie_break(&self) -> u8 {
+        match self {
+            BlockPlacement::Replace(_) => 0,
+            BlockPlacement::Above(_) => 1,
+            BlockPlacement::Near(_) => 2,
+            BlockPlacement::Below(_) => 3,
+        }
+    }
+}
+
+impl BlockPlacement<Anchor> {
+    fn cmp(&self, other: &Self, buffer: &MultiBufferSnapshot) -> Ordering {
+        self.start()
+            .cmp(other.start(), buffer)
+            .then_with(|| other.end().cmp(self.end(), buffer))
+            .then_with(|| self.tie_break().cmp(&other.tie_break()))
+    }
+
+    fn to_wrap_row(&self, wrap_snapshot: &WrapSnapshot) -> Option<BlockPlacement<WrapRow>> {
+        let buffer_snapshot = wrap_snapshot.buffer_snapshot();
+        match self {
+            BlockPlacement::Above(position) => {
+                let mut position = position.to_point(buffer_snapshot);
+                position.column = 0;
+                let wrap_row = wrap_snapshot.make_wrap_point(position, Bias::Left).row();
+                Some(BlockPlacement::Above(wrap_row))
+            }
+            BlockPlacement::Near(position) => {
+                let mut position = position.to_point(buffer_snapshot);
+                position.column = buffer_snapshot.line_len(MultiBufferRow(position.row));
+                let wrap_row = wrap_snapshot.make_wrap_point(position, Bias::Left).row();
+                Some(BlockPlacement::Near(wrap_row))
+            }
+            BlockPlacement::Below(position) => {
+                let mut position = position.to_point(buffer_snapshot);
+                position.column = buffer_snapshot.line_len(MultiBufferRow(position.row));
+                let wrap_row = wrap_snapshot.make_wrap_point(position, Bias::Left).row();
+                Some(BlockPlacement::Below(wrap_row))
+            }
+            BlockPlacement::Replace(range) => {
+                let mut start = range.start().to_point(buffer_snapshot);
+                let mut end = range.end().to_point(buffer_snapshot);
+                if start == end {
+                    None
+                } else {
+                    start.column = 0;
+                    let start_wrap_row = wrap_snapshot.make_wrap_point(start, Bias::Left).row();
+                    end.column = buffer_snapshot.line_len(MultiBufferRow(end.row));
+                    let end_wrap_row = wrap_snapshot.make_wrap_point(end, Bias::Left).row();
+                    Some(BlockPlacement::Replace(start_wrap_row..=end_wrap_row))
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct CustomBlock {
+    pub(crate) id: CustomBlockId,
+    pub(crate) placement: BlockPlacement<Anchor>,
+    pub(crate) height: Option<u32>,
+    style: BlockStyle,
+    render: Arc<Mutex<RenderBlock>>,
+    priority: usize,
+}
+
+#[derive(Clone)]
+pub struct BlockProperties<P> {
+    pub placement: BlockPlacement<P>,
+    // None if the block takes up no space
+    // (e.g. a horizontal line)
+    pub height: Option<u32>,
+    pub style: BlockStyle,
+    pub render: RenderBlock,
+    pub priority: usize,
+}
+
+impl<P: Debug> Debug for BlockProperties<P> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockProperties")
+            .field("placement", &self.placement)
+            .field("height", &self.height)
+            .field("style", &self.style)
+            .finish()
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub enum BlockStyle {
+    Fixed,
+    Flex,
+    /// Like `Flex` but scrolls with buffer content and doesn't paint in the gutter.
+    Spacer,
+    Sticky,
+}
+
+#[derive(Debug, Default, Copy, Clone)]
+pub struct EditorMargins {
+    pub gutter: GutterDimensions,
+    pub(crate) right: Pixels,
+    pub(crate) extended_right: Pixels,
+}
+
+pub struct BlockContext<'a, 'b> {
+    pub window: &'a mut Window,
+    pub app: &'b mut App,
+    pub margins: &'b EditorMargins,
+    pub em_width: Pixels,
+    pub line_height: Pixels,
+    pub block_id: BlockId,
+    pub(crate) height: u32,
+    pub(crate) indent_guide_padding: Pixels,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlockId {
+    ExcerptBoundary(Anchor),
+    FoldedBuffer(BufferId),
+    Custom(CustomBlockId),
+    Spacer(SpacerId),
+}
+
+impl From<BlockId> for ElementId {
+    fn from(value: BlockId) -> Self {
+        match value {
+            BlockId::Custom(CustomBlockId(id)) => ("Block", id).into(),
+            BlockId::ExcerptBoundary(anchor) => {
+                anchor.opaque_id().expect("excerpt boundary anchors have an opaque id").into()
+            }
+            BlockId::FoldedBuffer(id) => ("FoldedBuffer", EntityId::from(id.as_u64())).into(),
+            BlockId::Spacer(SpacerId(id)) => ("Spacer", id).into(),
+        }
+    }
+}
+
+impl fmt::Display for BlockId {
+    #[expect(clippy::use_debug, reason = "inner ids have no Display")]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Custom(id) => write!(f, "Block({id:?})"),
+            Self::ExcerptBoundary(id) => write!(f, "ExcerptBoundary({id:?})"),
+            Self::FoldedBuffer(id) => write!(f, "FoldedBuffer({id:?})"),
+            Self::Spacer(id) => write!(f, "Spacer({id:?})"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Transform {
+    summary: TransformSummary,
+    /// When `block` is `None`, the transform is isomorphic and passes input
+    /// wrap rows through as normal text.
+    block: Option<Block>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Block {
+    Custom(Arc<CustomBlock>),
+    FoldedBuffer { first_excerpt: ExcerptBoundaryInfo, height: u32 },
+    ExcerptBoundary { excerpt: ExcerptBoundaryInfo, height: u32 },
+    BufferHeader { excerpt: ExcerptBoundaryInfo, height: u32 },
+    Spacer { id: SpacerId, height: u32, is_below: bool },
+}
+
+impl Block {
+    pub(crate) fn id(&self) -> BlockId {
+        match self {
+            Block::Custom(block) => BlockId::Custom(block.id),
+            Block::ExcerptBoundary { excerpt: next_excerpt, .. }
+            | Block::BufferHeader { excerpt: next_excerpt, .. } => BlockId::ExcerptBoundary(next_excerpt.start_anchor),
+            Block::FoldedBuffer { first_excerpt, .. } => BlockId::FoldedBuffer(first_excerpt.buffer_id()),
+            Block::Spacer { id, .. } => BlockId::Spacer(*id),
+        }
+    }
+
+    pub(crate) fn has_height(&self) -> bool {
+        match self {
+            Block::Custom(block) => block.height.is_some(),
+            Block::ExcerptBoundary { .. }
+            | Block::FoldedBuffer { .. }
+            | Block::BufferHeader { .. }
+            | Block::Spacer { .. } => true,
+        }
+    }
+
+    pub(crate) fn height(&self) -> u32 {
+        match self {
+            Block::Custom(block) => block.height.unwrap_or(0),
+            Block::ExcerptBoundary { height, .. }
+            | Block::FoldedBuffer { height, .. }
+            | Block::BufferHeader { height, .. }
+            | Block::Spacer { height, .. } => *height,
+        }
+    }
+
+    pub(crate) fn style(&self) -> BlockStyle {
+        match self {
+            Block::Custom(block) => block.style,
+            Block::ExcerptBoundary { .. } | Block::FoldedBuffer { .. } | Block::BufferHeader { .. } => {
+                BlockStyle::Sticky
+            }
+            Block::Spacer { .. } => BlockStyle::Spacer,
+        }
+    }
+
+    fn place_above(&self) -> bool {
+        match self {
+            Block::Custom(block) => matches!(block.placement, BlockPlacement::Above(_)),
+            Block::FoldedBuffer { .. } => false,
+            Block::ExcerptBoundary { .. } | Block::BufferHeader { .. } => true,
+            Block::Spacer { is_below, .. } => !*is_below,
+        }
+    }
+
+    pub(crate) fn place_near(&self) -> bool {
+        match self {
+            Block::Custom(block) => matches!(block.placement, BlockPlacement::Near(_)),
+            Block::FoldedBuffer { .. }
+            | Block::ExcerptBoundary { .. }
+            | Block::BufferHeader { .. }
+            | Block::Spacer { .. } => false,
+        }
+    }
+
+    fn place_below(&self) -> bool {
+        match self {
+            Block::Custom(block) => matches!(block.placement, BlockPlacement::Below(_) | BlockPlacement::Near(_)),
+            Block::FoldedBuffer { .. } | Block::ExcerptBoundary { .. } | Block::BufferHeader { .. } => false,
+            Block::Spacer { is_below, .. } => *is_below,
+        }
+    }
+
+    fn is_replacement(&self) -> bool {
+        match self {
+            Block::Custom(block) => matches!(block.placement, BlockPlacement::Replace(_)),
+            Block::FoldedBuffer { .. } => true,
+            Block::ExcerptBoundary { .. } | Block::BufferHeader { .. } | Block::Spacer { .. } => false,
+        }
+    }
+
+    pub(crate) const fn is_header(&self) -> bool {
+        match self {
+            Block::Custom(_) | Block::Spacer { .. } => false,
+            Block::FoldedBuffer { .. } | Block::ExcerptBoundary { .. } | Block::BufferHeader { .. } => true,
+        }
+    }
+
+    pub(crate) const fn is_buffer_header(&self) -> bool {
+        match self {
+            Block::Custom(_) | Block::ExcerptBoundary { .. } | Block::Spacer { .. } => false,
+            Block::FoldedBuffer { .. } | Block::BufferHeader { .. } => true,
+        }
+    }
+}
+
+impl Debug for Block {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Custom(block) => f.debug_struct("Custom").field("block", block).finish(),
+            Self::FoldedBuffer { first_excerpt, height } => {
+                f.debug_struct("FoldedBuffer").field("first_excerpt", &first_excerpt).field("height", height).finish()
+            }
+            Self::ExcerptBoundary { excerpt, height } => {
+                f.debug_struct("ExcerptBoundary").field("excerpt", excerpt).field("height", height).finish()
+            }
+            Self::BufferHeader { excerpt, height } => {
+                f.debug_struct("BufferHeader").field("excerpt", excerpt).field("height", height).finish()
+            }
+            Self::Spacer { id, height, is_below: _ } => {
+                f.debug_struct("Spacer").field("id", id).field("height", height).finish()
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct TransformSummary {
+    input_rows: WrapRow,
+    output_rows: BlockRow,
+    longest_row: BlockRow,
+    longest_row_chars: u32,
+    has_replacement_blocks: bool,
+}
+
+pub(crate) struct BlockChunks<'a> {
+    transforms: sum_tree::Cursor<'a, 'static, Transform, Dimensions<BlockRow, WrapRow>>,
+    input_chunks: wrap_map::WrapChunks<'a>,
+    input_chunk: Chunk<'a>,
+    output_row: BlockRow,
+    max_output_row: BlockRow,
+    line_count_overflow: RowDelta,
+}
+
+#[derive(Clone)]
+pub(super) struct BlockRows<'a> {
+    transforms: sum_tree::Cursor<'a, 'static, Transform, Dimensions<BlockRow, WrapRow>>,
+    input_rows: wrap_map::WrapRows<'a>,
+    output_row: BlockRow,
+    started: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CompanionView<'a> {
+    display_map_id: EntityId,
+    companion_wrap_snapshot: &'a WrapSnapshot,
+    companion_wrap_edits: &'a WrapPatch,
+    companion: &'a Companion,
+}
+
+impl<'a> CompanionView<'a> {
+    pub(crate) const fn new(
+        display_map_id: EntityId,
+        companion_wrap_snapshot: &'a WrapSnapshot,
+        companion_wrap_edits: &'a WrapPatch,
+        companion: &'a Companion,
+    ) -> Self {
+        Self { display_map_id, companion_wrap_snapshot, companion_wrap_edits, companion }
+    }
+}
+
+impl<'a> From<CompanionViewMut<'a>> for CompanionView<'a> {
+    fn from(view_mut: CompanionViewMut<'a>) -> Self {
+        Self {
+            display_map_id: view_mut.display_map_id,
+            companion_wrap_snapshot: view_mut.companion_wrap_snapshot,
+            companion_wrap_edits: view_mut.companion_wrap_edits,
+            companion: view_mut.companion,
+        }
+    }
+}
+
+impl<'a> From<&'a CompanionViewMut<'a>> for CompanionView<'a> {
+    fn from(view_mut: &'a CompanionViewMut<'a>) -> Self {
+        Self {
+            display_map_id: view_mut.display_map_id,
+            companion_wrap_snapshot: view_mut.companion_wrap_snapshot,
+            companion_wrap_edits: view_mut.companion_wrap_edits,
+            companion: view_mut.companion,
+        }
+    }
+}
+
+pub(crate) struct CompanionViewMut<'a> {
+    display_map_id: EntityId,
+    companion_display_map_id: EntityId,
+    companion_wrap_snapshot: &'a WrapSnapshot,
+    companion_wrap_edits: &'a WrapPatch,
+    companion_multibuffer: &'a MultiBuffer,
+    companion_block_map: &'a mut BlockMap,
+    companion: &'a Companion,
+}
+
+impl<'a> CompanionViewMut<'a> {
+    pub(crate) const fn new(
+        display_map_id: EntityId,
+        companion_display_map_id: EntityId,
+        companion_wrap_snapshot: &'a WrapSnapshot,
+        companion_wrap_edits: &'a WrapPatch,
+        companion_multibuffer: &'a MultiBuffer,
+        companion: &'a Companion,
+        companion_block_map: &'a mut BlockMap,
+    ) -> Self {
+        Self {
+            display_map_id,
+            companion_display_map_id,
+            companion_wrap_snapshot,
+            companion_wrap_edits,
+            companion_multibuffer,
+            companion_block_map,
+            companion,
+        }
+    }
+}
+
+impl BlockMap {
+    pub(crate) fn new(wrap_snapshot: &WrapSnapshot, buffer_header_height: u32, excerpt_header_height: u32) -> Self {
+        let row_count = wrap_snapshot.max_point().row() + WrapRow(1);
+        let mut transforms = SumTree::default();
+        push_isomorphic(&mut transforms, row_count - WrapRow(0), wrap_snapshot);
+        let map = Self {
+            next_block_id: AtomicUsize::new(0),
+            custom_blocks: Vec::new(),
+            custom_blocks_by_id: TreeMap::default(),
+            folded_buffers: FxHashSet::default(),
+            buffers_with_disabled_headers: FxHashSet::default(),
+            transforms: RefCell::new(transforms),
+            wrap_snapshot: RefCell::new(wrap_snapshot.clone()),
+            buffer_header_height,
+            excerpt_header_height,
+            deferred_edits: Cell::default(),
+        };
+        map.sync(
+            wrap_snapshot,
+            Patch::new(vec![Edit { old: WrapRow(0)..row_count, new: WrapRow(0)..row_count }]),
+            None,
+        );
+        map
+    }
+
+    pub(crate) fn read(
+        &self,
+        wrap_snapshot: WrapSnapshot,
+        edits: WrapPatch,
+        companion_view: Option<CompanionView>,
+    ) -> BlockSnapshot {
+        self.sync(&wrap_snapshot, edits, companion_view);
+        *self.wrap_snapshot.borrow_mut() = wrap_snapshot.clone();
+        BlockSnapshot {
+            wrap_snapshot,
+            transforms: self.transforms.borrow().clone(),
+            custom_blocks_by_id: self.custom_blocks_by_id.clone(),
+            buffer_header_height: self.buffer_header_height,
+            excerpt_header_height: self.excerpt_header_height,
+            buffers_with_disabled_headers: self.buffers_with_disabled_headers.clone(),
+        }
+    }
+
+    pub(crate) fn write<'a>(
+        &'a mut self,
+        wrap_snapshot: WrapSnapshot,
+        edits: &WrapPatch,
+        companion_view: Option<CompanionViewMut<'a>>,
+    ) -> BlockMapWriter<'a> {
+        self.sync(&wrap_snapshot, edits.clone(), companion_view.as_ref().map(CompanionView::from));
+        *self.wrap_snapshot.borrow_mut() = wrap_snapshot.clone();
+        let companion = if let Some(companion_view) = companion_view {
+            companion_view.companion_block_map.sync(
+                companion_view.companion_wrap_snapshot,
+                companion_view.companion_wrap_edits.clone(),
+                Some(CompanionView::new(
+                    companion_view.companion_display_map_id,
+                    &wrap_snapshot,
+                    edits,
+                    companion_view.companion,
+                )),
+            );
+            *companion_view.companion_block_map.wrap_snapshot.borrow_mut() =
+                companion_view.companion_wrap_snapshot.clone();
+            Some(BlockMapWriterCompanion {
+                display_map_id: companion_view.display_map_id,
+                companion_wrap_snapshot: companion_view.companion_wrap_snapshot.clone(),
+                companion: companion_view.companion,
+                inverse: Some(BlockMapInverseWriter {
+                    companion_multibuffer: companion_view.companion_multibuffer,
+                    companion_writer: Box::new(BlockMapWriter {
+                        block_map: companion_view.companion_block_map,
+                        companion: Some(BlockMapWriterCompanion {
+                            display_map_id: companion_view.companion_display_map_id,
+                            companion_wrap_snapshot: wrap_snapshot,
+                            companion: companion_view.companion,
+                            inverse: None,
+                        }),
+                    }),
+                }),
+            })
+        } else {
+            None
+        };
+        BlockMapWriter { block_map: self, companion }
+    }
+
+    // Warning: doesn't sync the block map, use advisedly
+    pub(crate) fn insert_block_raw(
+        &mut self,
+        block: &BlockProperties<Anchor>,
+        buffer: &MultiBufferSnapshot,
+    ) -> CustomBlockId {
+        let id = CustomBlockId(self.next_block_id.fetch_add(1, SeqCst));
+        let block_ix = match self.custom_blocks.binary_search_by(|probe| probe.placement.cmp(&block.placement, buffer))
+        {
+            Ok(ix) | Err(ix) => ix,
+        };
+        let new_block = Arc::new(CustomBlock {
+            id,
+            placement: block.placement.clone(),
+            height: block.height,
+            style: block.style,
+            render: Arc::new(Mutex::new(Arc::clone(&block.render))),
+            priority: block.priority,
+        });
+        self.custom_blocks.insert(block_ix, Arc::clone(&new_block));
+        self.custom_blocks_by_id.insert(id, new_block);
+        id
+    }
+
+    // Warning: doesn't sync the block map, use advisedly
+    pub(crate) fn retain_blocks_raw(&mut self, pred: &mut dyn FnMut(&Arc<CustomBlock>) -> bool) {
+        let mut ids_to_remove = FxHashSet::default();
+        self.custom_blocks.retain(|block| {
+            let keep = pred(block);
+            if !keep {
+                ids_to_remove.insert(block.id);
+            }
+            keep
+        });
+        self.custom_blocks_by_id.retain(|id, _| !ids_to_remove.contains(id));
+    }
+
+    // Warning: doesn't sync the block map, use advisedly
+    pub(crate) fn blocks_raw(&self) -> impl Iterator<Item = &Arc<CustomBlock>> {
+        self.custom_blocks.iter()
+    }
+
+    fn sync(&self, wrap_snapshot: &WrapSnapshot, mut edits: WrapPatch, companion_view: Option<CompanionView>) {
+        let buffer = wrap_snapshot.buffer_snapshot();
+
+        edits = self.deferred_edits.take().compose(edits);
+
+        let max_point = wrap_snapshot.max_point();
+
+        // Handle changing the last excerpt if it is empty.
+        if buffer.trailing_excerpt_update_count()
+            != self.wrap_snapshot.borrow().buffer_snapshot().trailing_excerpt_update_count()
+        {
+            let edit_start = wrap_snapshot.prev_row_boundary(max_point);
+            let edit_end = max_point.row() + WrapRow(1); // this is end of file
+            edits = edits.compose([WrapEdit { old: edit_start..edit_end, new: edit_start..edit_end }]);
+        }
+
+        // Pull in companion edits to ensure we recompute spacers in ranges that have changed in the companion.
+        if let Some(CompanionView {
+            companion_wrap_snapshot: companion_new_snapshot,
+            companion_wrap_edits: companion_edits,
+            companion,
+            display_map_id,
+        }) = companion_view
+        {
+            let mut companion_edits_in_my_space: Vec<WrapEdit> = companion_edits
+                .clone()
+                .into_inner()
+                .iter()
+                .map(|edit| {
+                    let companion_start =
+                        companion_new_snapshot.to_point(WrapPoint::new(edit.new.start, 0), Bias::Left);
+                    let companion_end = companion_new_snapshot.to_point(WrapPoint::new(edit.new.end, 0), Bias::Left);
+
+                    let my_start = companion
+                        .convert_point_from_companion(
+                            display_map_id,
+                            wrap_snapshot.buffer_snapshot(),
+                            companion_new_snapshot.buffer_snapshot(),
+                            companion_start,
+                        )
+                        .start;
+                    let my_end = companion
+                        .convert_point_from_companion(
+                            display_map_id,
+                            wrap_snapshot.buffer_snapshot(),
+                            companion_new_snapshot.buffer_snapshot(),
+                            companion_end,
+                        )
+                        .end;
+
+                    let mut my_start = wrap_snapshot.make_wrap_point(my_start, Bias::Left);
+                    let mut my_end = wrap_snapshot.make_wrap_point(my_end, Bias::Left);
+                    // TODO(split-diff) should use trailing_excerpt_update_count for the second case
+                    if my_end.column() > 0 || my_end == max_point {
+                        *my_end.row_mut() += 1;
+                        *my_end.column_mut() = 0;
+                    }
+
+                    // Empty edits won't survive Patch::compose, but we still need to make sure
+                    // we recompute spacers when we get them.
+                    if my_start.row() == my_end.row() {
+                        if my_end.row() <= max_point.row() {
+                            *my_end.row_mut() += 1;
+                            *my_end.column_mut() = 0;
+                        } else if my_start.row() > WrapRow(0) {
+                            *my_start.row_mut() += 1;
+                            *my_start.column_mut() = 0;
+                        }
+                    }
+
+                    WrapEdit { old: my_start.row()..my_end.row(), new: my_start.row()..my_end.row() }
+                })
+                .collect();
+
+            companion_edits_in_my_space.sort_by_key(|edit| edit.old.start);
+            let mut merged_edits: Vec<WrapEdit> = Vec::new();
+            for edit in companion_edits_in_my_space {
+                if let Some(last) = merged_edits.last_mut()
+                    && edit.old.start <= last.old.end
+                {
+                    last.old.end = last.old.end.max(edit.old.end);
+                    last.new.end = last.new.end.max(edit.new.end);
+                    continue;
+                }
+                merged_edits.push(edit);
+            }
+
+            edits = edits.compose(merged_edits);
+        }
+
+        let edits = edits.into_inner();
+        if edits.is_empty() {
+            return;
+        }
+
+        let mut transforms = self.transforms.borrow_mut();
+        let mut new_transforms = SumTree::default();
+        let mut cursor = transforms.cursor::<WrapRow>(());
+        let mut last_block_ix = 0;
+        let mut blocks_in_edit = Vec::new();
+        let mut edits = edits.into_iter().peekable();
+
+        let mut inlay_point_cursor = wrap_snapshot.inlay_point_cursor();
+        let mut tab_point_cursor = wrap_snapshot.tab_point_cursor();
+        let mut fold_point_cursor = wrap_snapshot.fold_point_cursor();
+        let mut wrap_point_cursor = wrap_snapshot.wrap_point_cursor();
+
+        while let Some(edit) = edits.next() {
+            let mut old_start = edit.old.start;
+            let mut new_start = edit.new.start;
+
+            // Keep transforms strictly before the edit, plus isomorphic and below blocks ending at its start;
+            // a replace block ending at the start is reconstructed.
+            new_transforms.append(cursor.slice(&old_start, Bias::Left), ());
+            if let Some(transform) = cursor.item()
+                && transform.summary.input_rows > WrapRow(0)
+                && cursor.end() == old_start
+                && transform.block.as_ref().is_none_or(|b| !b.is_replacement())
+            {
+                // Preserve the transform (push and next)
+                new_transforms.push(transform.clone(), ());
+                cursor.next();
+
+                // Preserve below blocks at start of edit
+                while let Some(transform) = cursor.item() {
+                    if transform.block.as_ref().is_some_and(Block::place_below) {
+                        new_transforms.push(transform.clone(), ());
+                        cursor.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            // Start the edit at a transform boundary. The cursor can be past the tree end when a companion edit maps
+            // to the old end of file; then nothing precedes the edit.
+            let transform_rows_before_edit = old_start - *cursor.start();
+            if transform_rows_before_edit > RowDelta(0)
+                && let Some(transform) = cursor.item()
+            {
+                if transform.block.is_none() {
+                    // Preserve any portion of the old isomorphic transform that precedes this edit.
+                    push_isomorphic(&mut new_transforms, transform_rows_before_edit, wrap_snapshot);
+                } else {
+                    // Inside a replace block: extend the edit back to the replacement's start.
+                    old_start -= transform_rows_before_edit;
+                    new_start -= transform_rows_before_edit;
+                }
+            }
+
+            // End at a transform boundary, coalescing edits that intersect the same transform.
+            let mut old_end = edit.old.end;
+            let mut new_end = edit.new.end;
+            loop {
+                // Seek to the transform starting at or after the end of the edit
+                cursor.seek(&old_end, Bias::Left);
+                cursor.next();
+
+                // Extend edit to the end of the discarded transform so it is reconstructed in full
+                let transform_rows_after_edit = *cursor.start() - old_end;
+                old_end += transform_rows_after_edit;
+                new_end += transform_rows_after_edit;
+
+                // Combine this edit with any subsequent edits that intersect the same transform.
+                while let Some(next_edit) = edits.peek() {
+                    if next_edit.old.start <= *cursor.start() {
+                        old_end = next_edit.old.end;
+                        new_end = next_edit.new.end;
+                        cursor.seek(&old_end, Bias::Left);
+                        cursor.next();
+                        edits.next();
+                    } else {
+                        break;
+                    }
+                }
+
+                if *cursor.start() == old_end {
+                    break;
+                }
+            }
+
+            // Discard below blocks at the end of the edit. They'll be reconstructed.
+            while let Some(transform) = cursor.item() {
+                if transform.block.as_ref().is_some_and(|b| b.place_below() || matches!(b, Block::Spacer { .. })) {
+                    cursor.next();
+                } else {
+                    break;
+                }
+            }
+
+            // Find the blocks within this edited region.
+            let new_buffer_start = wrap_snapshot.to_point(WrapPoint::new(new_start, 0), Bias::Left);
+            let start_bound = Bound::Included(new_buffer_start);
+            let start_block_ix = match self.custom_blocks[last_block_ix..].binary_search_by(|probe| {
+                probe
+                    .start()
+                    .to_point(buffer)
+                    .cmp(&new_buffer_start)
+                    // Move left until we find the index of the first block starting within this edit
+                    .then(Ordering::Greater)
+            }) {
+                Ok(ix) | Err(ix) => last_block_ix + ix,
+            };
+
+            let end_bound;
+            let end_block_ix = if new_end > max_point.row() {
+                end_bound = Bound::Unbounded;
+                self.custom_blocks.len()
+            } else {
+                let new_buffer_end = wrap_snapshot.to_point(WrapPoint::new(new_end, 0), Bias::Left);
+                end_bound = Bound::Excluded(new_buffer_end);
+                match self.custom_blocks[start_block_ix..].binary_search_by(|probe| {
+                    probe.start().to_point(buffer).cmp(&new_buffer_end).then(Ordering::Greater)
+                }) {
+                    Ok(ix) | Err(ix) => start_block_ix + ix,
+                }
+            };
+            last_block_ix = end_block_ix;
+
+            // + 8 is chosen arbitrarily to cover some multibuffer headers
+            blocks_in_edit.reserve(end_block_ix - start_block_ix + if buffer.is_singleton() { 0 } else { 8 });
+
+            blocks_in_edit.extend(self.custom_blocks[start_block_ix..end_block_ix].iter().filter_map(|block| {
+                let placement = block.placement.to_wrap_row(wrap_snapshot)?;
+                if !matches!(placement, BlockPlacement::Replace(_))
+                    && wrap_snapshot.intersects_fold(Point::new(
+                        block.placement.start().to_point(wrap_snapshot.buffer_snapshot()).row,
+                        0,
+                    ))
+                {
+                    return None;
+                }
+                if let BlockPlacement::Above(row) = placement
+                    && row < new_start
+                {
+                    return None;
+                }
+                Some((placement, Block::Custom(Arc::clone(block))))
+            }));
+
+            blocks_in_edit.extend(self.header_and_footer_blocks(buffer, (start_bound, end_bound), |point, bias| {
+                wrap_point_cursor
+                    .map(tab_point_cursor.map(fold_point_cursor.map(inlay_point_cursor.map(point, bias), bias)))
+                    .row()
+            }));
+
+            if let Some(CompanionView {
+                companion_wrap_snapshot: companion_snapshot, companion, display_map_id, ..
+            }) = companion_view
+            {
+                blocks_in_edit.extend(self.spacer_blocks(
+                    (start_bound, end_bound),
+                    wrap_snapshot,
+                    companion_snapshot,
+                    companion,
+                    display_map_id,
+                ));
+            }
+
+            BlockMap::sort_blocks(&mut blocks_in_edit);
+
+            // For each of these blocks, insert a new isomorphic transform preceding the block,
+            // and then insert the block itself.
+            for (block_placement, block) in blocks_in_edit.drain(..) {
+                let mut summary = TransformSummary {
+                    input_rows: WrapRow(0),
+                    output_rows: BlockRow(block.height()),
+                    longest_row: BlockRow(0),
+                    longest_row_chars: 0,
+                    has_replacement_blocks: false,
+                };
+
+                let rows_before_block;
+                let input_rows = new_transforms.summary().input_rows;
+                match &block_placement {
+                    &BlockPlacement::Above(position) => {
+                        let Some(delta) = position.checked_sub(input_rows) else {
+                            continue;
+                        };
+                        rows_before_block = delta;
+                    }
+                    &BlockPlacement::Near(position) | &BlockPlacement::Below(position) => {
+                        let Some(delta) = (position + RowDelta(1)).checked_sub(input_rows) else {
+                            continue;
+                        };
+                        rows_before_block = delta;
+                    }
+                    BlockPlacement::Replace(range) => {
+                        let Some(delta) = range.start().checked_sub(input_rows) else {
+                            continue;
+                        };
+                        rows_before_block = delta;
+                        summary.input_rows = WrapRow(1) + (*range.end() - *range.start());
+                    }
+                }
+
+                push_isomorphic(&mut new_transforms, rows_before_block, wrap_snapshot);
+                new_transforms.push(Transform { summary, block: Some(block) }, ());
+            }
+
+            // Insert an isomorphic transform after the final block.
+            let rows_after_last_block =
+                RowDelta(new_end.0).saturating_sub(RowDelta(new_transforms.summary().input_rows.0));
+            push_isomorphic(&mut new_transforms, rows_after_last_block, wrap_snapshot);
+        }
+
+        new_transforms.append(cursor.suffix(), ());
+
+        drop(cursor);
+        *transforms = new_transforms;
+    }
+
+    /// Guarantees that `wrap_row_for` is called with points in increasing order.
+    fn header_and_footer_blocks<'a, R, T>(
+        &'a self,
+        buffer: &'a MultiBufferSnapshot,
+        range: R,
+        mut wrap_row_for: impl 'a + FnMut(Point, Bias) -> WrapRow,
+    ) -> impl Iterator<Item = (BlockPlacement<WrapRow>, Block)> + 'a
+    where
+        R: RangeBounds<T>,
+        T: multi_buffer::ToOffset,
+    {
+        let mut boundaries = buffer.excerpt_boundaries_in_range(range).peekable();
+
+        iter::from_fn(move || {
+            loop {
+                let excerpt_boundary = boundaries.next()?;
+                let wrap_row = wrap_row_for(Point::new(excerpt_boundary.row.0, 0), Bias::Left);
+
+                let new_buffer_id = match (&excerpt_boundary.prev, &excerpt_boundary.next) {
+                    (None, next) => Some(next.buffer_id()),
+                    (Some(prev), next) => {
+                        if prev.buffer_id() == next.buffer_id() {
+                            None
+                        } else {
+                            Some(next.buffer_id())
+                        }
+                    }
+                };
+
+                let mut height = 0;
+                // All but the last header row are blank rows that set a file apart from the one
+                // above it, so the first file has none.
+                let buffer_header_height = if excerpt_boundary.prev.is_some() { self.buffer_header_height } else { 1 };
+
+                if let Some(new_buffer_id) = new_buffer_id {
+                    let first_excerpt = excerpt_boundary.next.clone();
+                    if self.buffers_with_disabled_headers.contains(&new_buffer_id) {
+                        continue;
+                    }
+                    if self.folded_buffers.contains(&new_buffer_id) && buffer.show_headers() {
+                        let mut last_excerpt_end_row = first_excerpt.end_row;
+
+                        while let Some(next_boundary) = boundaries.peek()
+                            && next_boundary.next.buffer_id() == new_buffer_id
+                        {
+                            last_excerpt_end_row = next_boundary.next.end_row;
+                            boundaries.next();
+                        }
+                        let wrap_end_row = wrap_row_for(
+                            Point::new(last_excerpt_end_row.0, buffer.line_len(last_excerpt_end_row)),
+                            Bias::Right,
+                        );
+
+                        return Some((
+                            BlockPlacement::Replace(wrap_row..=wrap_end_row),
+                            Block::FoldedBuffer { height: height + buffer_header_height, first_excerpt },
+                        ));
+                    }
+                }
+
+                let starts_new_buffer = new_buffer_id.is_some();
+                let block = if starts_new_buffer && buffer.show_headers() {
+                    height += buffer_header_height;
+                    Block::BufferHeader { excerpt: excerpt_boundary.next, height }
+                } else if excerpt_boundary.prev.is_some() {
+                    height += self.excerpt_header_height;
+                    Block::ExcerptBoundary { excerpt: excerpt_boundary.next, height }
+                } else {
+                    continue;
+                };
+
+                return Some((BlockPlacement::Above(wrap_row), block));
+            }
+        })
+    }
+
+    fn spacer_blocks(
+        &self,
+        bounds: (Bound<MultiBufferPoint>, Bound<MultiBufferPoint>),
+        wrap_snapshot: &WrapSnapshot,
+        companion_snapshot: &WrapSnapshot,
+        companion: &Companion,
+        display_map_id: EntityId,
+    ) -> Vec<(BlockPlacement<WrapRow>, Block)> {
+        fn determine_spacer(
+            our_wrapper: &mut dyn FnMut(Point, Bias) -> WrapRow,
+            companion_wrapper: &mut dyn FnMut(Point, Bias) -> WrapRow,
+            our_point: Point,
+            their_point: Point,
+            delta: i32,
+            bias: Bias,
+        ) -> (i32, Option<(WrapRow, u32)>) {
+            let our_wrap = our_wrapper(our_point, bias);
+            let companion_wrap = companion_wrapper(their_point, bias);
+            let new_delta = companion_wrap.0.cast_signed() - our_wrap.0.cast_signed();
+
+            let spacer = (new_delta > delta).then(|| {
+                let height = (new_delta - delta) as u32;
+                (our_wrap, height)
+            });
+            (new_delta, spacer)
+        }
+
+        let our_buffer = wrap_snapshot.buffer_snapshot();
+        let companion_buffer = companion_snapshot.buffer_snapshot();
+
+        let range = match bounds {
+            (Bound::Included(start), Bound::Excluded(end)) => start..end,
+            (Bound::Included(start), Bound::Unbounded) => start..wrap_snapshot.buffer().max_point(),
+            _ => unreachable!(),
+        };
+        let mut patches = companion.convert_rows_to_companion(display_map_id, companion_buffer, our_buffer, range);
+        if let Some(patch) = patches.last()
+            && let Bound::Excluded(end) = bounds.1
+            && end == wrap_snapshot.buffer().max_point()
+            && patch.source_excerpt_range.is_empty()
+        {
+            patches.pop();
+        }
+
+        let mut our_inlay_point_cursor = wrap_snapshot.inlay_point_cursor();
+        let mut our_fold_point_cursor = wrap_snapshot.fold_point_cursor();
+        let mut our_tab_point_cursor = wrap_snapshot.tab_point_cursor();
+        let mut our_wrap_point_cursor = wrap_snapshot.wrap_point_cursor();
+
+        let mut our_wrapper = |our_point: Point, bias: Bias| {
+            our_wrap_point_cursor
+                .map(
+                    our_tab_point_cursor
+                        .map(our_fold_point_cursor.map(our_inlay_point_cursor.map(our_point, bias), bias)),
+                )
+                .row()
+        };
+        let mut companion_wrapper = |their_point: Point, bias: Bias| {
+            // TODO(split-diff) fix companion points being passed in decreasing order
+            let inlay_point = companion_snapshot.inlay_snapshot.inlay_point_cursor().map(their_point, bias);
+            let fold_point = companion_snapshot.to_fold_point(inlay_point, bias);
+            let tab_point = companion_snapshot.fold_point_to_tab_point(fold_point);
+            companion_snapshot.tab_point_to_wrap_point(tab_point).row()
+        };
+
+        let mut result = Vec::new();
+
+        for excerpt in patches {
+            let mut source_points = (excerpt.edited_range.start.row..=excerpt.edited_range.end.row)
+                .map(|row| MultiBufferPoint::new(row, 0))
+                .chain((excerpt.edited_range.end.column > 0).then_some(excerpt.edited_range.end))
+                .peekable();
+            let last_source_point = if excerpt.edited_range.end.column > 0 {
+                excerpt.edited_range.end
+            } else {
+                MultiBufferPoint::new(excerpt.edited_range.end.row, 0)
+            };
+
+            let Some(first_point) = source_points.peek().copied() else {
+                continue;
+            };
+            let edit_for_first_point = excerpt.patch.edit_for_old_position(first_point);
+
+            // Spacers come from wrap row count differences between RHS and LHS; the difference before the edit is
+            // already balanced above, so only insert spacers where it diverges from that baseline.
+            let (our_baseline, their_baseline) = if edit_for_first_point.old.start < first_point {
+                // Case 1: We are inside a hunk/group--take the start of the hunk/group on both sides as the baseline.
+                (edit_for_first_point.old.start, edit_for_first_point.new.start)
+            } else if first_point.row > excerpt.source_excerpt_range.start.row {
+                // Case 2: We are not inside a hunk/group--go back by one row to find the baseline.
+                let prev_point = Point::new(first_point.row - 1, 0);
+                let edit_for_prev_point = excerpt.patch.edit_for_old_position(prev_point);
+                (prev_point, edit_for_prev_point.new.end)
+            } else {
+                // Case 3: We are at the start of the excerpt--no previous row to use as the baseline.
+                (first_point, edit_for_first_point.new.start)
+            };
+            let our_baseline = our_wrapper(our_baseline, Bias::Left);
+            let their_baseline = companion_wrapper(their_baseline.min(excerpt.target_excerpt_range.end), Bias::Left);
+
+            let mut delta = their_baseline.0.cast_signed() - our_baseline.0.cast_signed();
+
+            while let Some(source_point) = source_points.next() {
+                let mut current_boundary = source_point;
+                let current_edit = excerpt.patch.edit_for_old_position(current_boundary);
+                let current_range = current_edit.new;
+
+                if current_boundary.column > 0 {
+                    break;
+                }
+
+                if current_edit.old.start < current_boundary {
+                    while let Some(next_point) = source_points.peek().copied()
+                        && excerpt.patch.edit_for_old_position(next_point).new.end <= current_range.end
+                    {
+                        current_boundary = next_point;
+                        source_points.next();
+                    }
+
+                    let (new_delta, spacer) = determine_spacer(
+                        &mut our_wrapper,
+                        &mut companion_wrapper,
+                        current_boundary,
+                        current_range.end.min(excerpt.target_excerpt_range.end),
+                        delta,
+                        Bias::Left,
+                    );
+
+                    delta = new_delta;
+                    if let Some((wrap_row, height)) = spacer {
+                        result.push((
+                            BlockPlacement::Above(wrap_row),
+                            Block::Spacer {
+                                id: SpacerId(self.next_block_id.fetch_add(1, SeqCst)),
+                                height,
+                                is_below: false,
+                            },
+                        ));
+                    }
+                    continue;
+                }
+
+                let (delta_at_start, mut spacer_at_start) = determine_spacer(
+                    &mut our_wrapper,
+                    &mut companion_wrapper,
+                    current_boundary,
+                    current_range.start.min(excerpt.target_excerpt_range.end),
+                    delta,
+                    Bias::Left,
+                );
+                delta = delta_at_start;
+
+                while let Some(next_point) = source_points.peek().copied() {
+                    let edit_for_next_point = excerpt.patch.edit_for_old_position(next_point);
+                    if edit_for_next_point.new.end > current_range.end {
+                        break;
+                    }
+
+                    if let Some((wrap_row, height)) = spacer_at_start.take() {
+                        result.push((
+                            BlockPlacement::Above(wrap_row),
+                            Block::Spacer {
+                                id: SpacerId(self.next_block_id.fetch_add(1, SeqCst)),
+                                height,
+                                is_below: false,
+                            },
+                        ));
+                    }
+
+                    current_boundary = next_point;
+                    source_points.next();
+                }
+
+                if current_boundary.column > 0 {
+                    break;
+                }
+
+                let edit_for_current_boundary = excerpt.patch.edit_for_old_position(current_boundary);
+
+                let spacer_at_end = if current_boundary == edit_for_current_boundary.old.end {
+                    let (delta_at_end, spacer_at_end) = determine_spacer(
+                        &mut our_wrapper,
+                        &mut companion_wrapper,
+                        current_boundary,
+                        current_range.end.min(excerpt.target_excerpt_range.end),
+                        delta,
+                        Bias::Left,
+                    );
+                    delta = delta_at_end;
+                    spacer_at_end
+                } else {
+                    None
+                };
+
+                if let Some((wrap_row, mut height)) = spacer_at_start {
+                    if let Some((_, additional_height)) = spacer_at_end {
+                        height += additional_height;
+                    }
+                    result.push((
+                        BlockPlacement::Above(wrap_row),
+                        Block::Spacer {
+                            id: SpacerId(self.next_block_id.fetch_add(1, SeqCst)),
+                            height,
+                            is_below: false,
+                        },
+                    ));
+                } else if let Some((wrap_row, height)) = spacer_at_end {
+                    result.push((
+                        BlockPlacement::Above(wrap_row),
+                        Block::Spacer {
+                            id: SpacerId(self.next_block_id.fetch_add(1, SeqCst)),
+                            height,
+                            is_below: false,
+                        },
+                    ));
+                }
+            }
+
+            if last_source_point == excerpt.source_excerpt_range.end {
+                let (_new_delta, spacer) = determine_spacer(
+                    &mut our_wrapper,
+                    &mut companion_wrapper,
+                    last_source_point,
+                    excerpt.target_excerpt_range.end,
+                    delta,
+                    Bias::Right,
+                );
+                if let Some((wrap_row, height)) = spacer {
+                    result.push((
+                        BlockPlacement::Below(wrap_row),
+                        Block::Spacer { id: SpacerId(self.next_block_id.fetch_add(1, SeqCst)), height, is_below: true },
+                    ));
+                }
+            }
+        }
+
+        result
+    }
+
+    fn sort_blocks(blocks: &mut Vec<(BlockPlacement<WrapRow>, Block)>) {
+        blocks.sort_unstable_by(|(placement_a, block_a), (placement_b, block_b)| {
+            placement_a
+                .start()
+                .cmp(placement_b.start())
+                .then_with(|| placement_b.end().cmp(placement_a.end()))
+                .then_with(|| placement_a.tie_break().cmp(&placement_b.tie_break()))
+                .then_with(|| {
+                    if block_a.is_header() {
+                        Ordering::Less
+                    } else if block_b.is_header() {
+                        Ordering::Greater
+                    } else {
+                        Ordering::Equal
+                    }
+                })
+                .then_with(|| match (block_a, block_b) {
+                    (
+                        Block::ExcerptBoundary { excerpt: excerpt_a, .. }
+                        | Block::BufferHeader { excerpt: excerpt_a, .. },
+                        Block::ExcerptBoundary { excerpt: excerpt_b, .. }
+                        | Block::BufferHeader { excerpt: excerpt_b, .. },
+                    ) => Some(excerpt_a.start_text_anchor().opaque_id())
+                        .cmp(&Some(excerpt_b.start_text_anchor().opaque_id())),
+                    (
+                        Block::ExcerptBoundary { .. } | Block::BufferHeader { .. },
+                        Block::Spacer { .. } | Block::Custom(_),
+                    )
+                    | (Block::Spacer { .. }, Block::Custom(_)) => Ordering::Less,
+                    (
+                        Block::Spacer { .. } | Block::Custom(_),
+                        Block::ExcerptBoundary { .. } | Block::BufferHeader { .. },
+                    )
+                    | (Block::Custom(_), Block::Spacer { .. }) => Ordering::Greater,
+                    (Block::Custom(block_a), Block::Custom(block_b)) => {
+                        block_a.priority.cmp(&block_b.priority).then_with(|| block_a.id.cmp(&block_b.id))
+                    }
+                    _ => {
+                        unreachable!("comparing blocks: {block_a:?} vs {block_b:?}")
+                    }
+                })
+        });
+        blocks.dedup_by(|right, left| match (left.0.clone(), right.0.clone()) {
+            (
+                BlockPlacement::Replace(range),
+                BlockPlacement::Above(row) | BlockPlacement::Near(row) | BlockPlacement::Below(row),
+            ) => range.contains(&row),
+            (BlockPlacement::Replace(range_a), BlockPlacement::Replace(range_b))
+                if range_a.end() >= range_b.start() && range_a.start() <= range_b.end() =>
+            {
+                left.0 = BlockPlacement::Replace(*range_a.start()..=*range_a.end().max(range_b.end()));
+                true
+            }
+            _ => false,
+        });
+    }
+}
+
+fn push_isomorphic(tree: &mut SumTree<Transform>, rows: RowDelta, wrap_snapshot: &WrapSnapshot) {
+    if rows == RowDelta(0) {
+        return;
+    }
+
+    let wrap_row_start = tree.summary().input_rows;
+    let wrap_row_end = wrap_row_start + rows;
+    let wrap_summary = wrap_snapshot.text_summary_for_range(wrap_row_start..wrap_row_end);
+    let summary = TransformSummary {
+        input_rows: WrapRow(rows.0),
+        output_rows: BlockRow(rows.0),
+        longest_row: BlockRow(wrap_summary.longest_row),
+        longest_row_chars: wrap_summary.longest_row_chars,
+        has_replacement_blocks: false,
+    };
+    let mut merged = false;
+    tree.update_last(
+        |last_transform| {
+            if last_transform.block.is_none() {
+                last_transform.summary.add_summary(&summary);
+                merged = true;
+            }
+        },
+        (),
+    );
+    if !merged {
+        tree.push(Transform { summary, block: None }, ());
+    }
+}
+
+impl Deref for BlockPoint {
+    type Target = Point;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for BlockPoint {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+pub(crate) fn balancing_block(
+    my_block: &BlockProperties<Anchor>,
+    my_snapshot: &MultiBufferSnapshot,
+    their_snapshot: &MultiBufferSnapshot,
+    my_display_map_id: EntityId,
+    companion: &Companion,
+) -> Option<BlockProperties<Anchor>> {
+    let my_anchor = my_block.placement.start();
+    let my_point = my_anchor.to_point(my_snapshot);
+    let their_range = companion.convert_point_to_companion(my_display_map_id, my_snapshot, their_snapshot, my_point);
+    let their_anchor = their_snapshot.anchor_at(their_range.start, my_anchor.bias());
+    let their_placement = match my_block.placement {
+        BlockPlacement::Above(_) => BlockPlacement::Above(their_anchor),
+        BlockPlacement::Below(_) => {
+            if their_range.is_empty() {
+                BlockPlacement::Above(their_anchor)
+            } else {
+                BlockPlacement::Below(their_anchor)
+            }
+        }
+        // Not supported for balancing
+        BlockPlacement::Near(_) | BlockPlacement::Replace(_) => return None,
+    };
+    Some(BlockProperties {
+        placement: their_placement,
+        height: my_block.height,
+        style: BlockStyle::Spacer,
+        render: Arc::new(move |cx| {
+            render_spacer_block(cx.block_id, cx.height, cx.line_height, cx.indent_guide_padding, cx.window)
+        }),
+        priority: my_block.priority,
+    })
+}
+
+impl BlockMapWriterCompanion<'_> {
+    fn companion_view(&self) -> CompanionView<'_> {
+        static EMPTY_PATCH: Patch<WrapRow> = Patch::empty();
+        CompanionView {
+            display_map_id: self.display_map_id,
+            companion_wrap_snapshot: &self.companion_wrap_snapshot,
+            companion_wrap_edits: &EMPTY_PATCH,
+            companion: self.companion,
+        }
+    }
+}
+
+impl BlockMapWriter<'_> {
+    pub(crate) fn insert(&mut self, blocks: impl IntoIterator<Item = BlockProperties<Anchor>>) -> Vec<CustomBlockId> {
+        let blocks = blocks.into_iter();
+        let mut ids = Vec::with_capacity(blocks.size_hint().1.unwrap_or(0));
+        let mut edits = Patch::default();
+        let wrap_snapshot = self.block_map.wrap_snapshot.borrow().clone();
+        let buffer = wrap_snapshot.buffer_snapshot();
+
+        let mut previous_wrap_row_range: Option<Range<WrapRow>> = None;
+        let mut companion_blocks = Vec::new();
+        for block in blocks {
+            let id = self.block_map.insert_block_raw(&block, buffer);
+            ids.push(id);
+
+            let start = block.placement.start().to_point(buffer);
+            let end = block.placement.end().to_point(buffer);
+            let start_wrap_row = wrap_snapshot.make_wrap_point(Point::new(start.row, 0), Bias::Left).row();
+            let end_wrap_row = wrap_snapshot.make_wrap_point(Point::new(end.row, 0), Bias::Left).row();
+
+            let (start_row, end_row) = {
+                previous_wrap_row_range
+                    .take_if(|range| !range.contains(&start_wrap_row) || !range.contains(&end_wrap_row));
+                let range = previous_wrap_row_range.get_or_insert_with(|| {
+                    let start_row = wrap_snapshot.prev_row_boundary(WrapPoint::new(start_wrap_row, 0));
+                    let end_row = wrap_snapshot
+                        .next_row_boundary(WrapPoint::new(end_wrap_row, 0))
+                        .unwrap_or_else(|| wrap_snapshot.max_point().row() + WrapRow(1));
+                    start_row..end_row
+                });
+                (range.start, range.end)
+            };
+
+            // Insert a matching custom block in the companion (if any)
+            if let Some(companion) = &mut self.companion
+                && companion.inverse.is_some()
+            {
+                companion_blocks.extend(balancing_block(
+                    &block,
+                    buffer,
+                    companion.companion_wrap_snapshot.buffer(),
+                    companion.display_map_id,
+                    companion.companion,
+                ));
+            }
+
+            edits = edits.compose([Edit { old: start_row..end_row, new: start_row..end_row }]);
+        }
+
+        self.block_map.sync(
+            &wrap_snapshot,
+            edits,
+            self.companion.as_ref().map(BlockMapWriterCompanion::companion_view),
+        );
+
+        if let Some(companion) = &mut self.companion
+            && let Some(inverse) = &mut companion.inverse
+        {
+            let companion_ids = inverse.companion_writer.insert(companion_blocks);
+            companion
+                .companion
+                .custom_block_to_balancing_block(companion.display_map_id)
+                .borrow_mut()
+                .extend(ids.iter().copied().zip(companion_ids));
+        }
+
+        ids
+    }
+
+    pub(crate) fn resize(&mut self, mut heights: FxHashMap<CustomBlockId, u32>) {
+        let wrap_snapshot = self.block_map.wrap_snapshot.borrow().clone();
+        let buffer = wrap_snapshot.buffer_snapshot();
+        let mut edits = Patch::default();
+        let mut last_block_buffer_row = None;
+
+        let mut companion_heights = FxHashMap::default();
+        for block in &mut self.block_map.custom_blocks {
+            if let Some(new_height) = heights.remove(&block.id)
+                && block.height != Some(new_height)
+            {
+                let new_block = CustomBlock {
+                    id: block.id,
+                    placement: block.placement.clone(),
+                    height: Some(new_height),
+                    style: block.style,
+                    render: Arc::clone(&block.render),
+                    priority: block.priority,
+                };
+                let new_block = Arc::new(new_block);
+                *block = Arc::clone(&new_block);
+                self.block_map.custom_blocks_by_id.insert(block.id, new_block);
+
+                if let Some(companion) = &self.companion
+                    && companion.inverse.is_some()
+                    && let Some(companion_block_id) = companion
+                        .companion
+                        .custom_block_to_balancing_block(companion.display_map_id)
+                        .borrow()
+                        .get(&block.id)
+                        .copied()
+                {
+                    companion_heights.insert(companion_block_id, new_height);
+                }
+
+                let start_row = block.placement.start().to_point(buffer).row;
+                let end_row = block.placement.end().to_point(buffer).row;
+                if last_block_buffer_row != Some(end_row) {
+                    last_block_buffer_row = Some(end_row);
+                    let start_wrap_row = wrap_snapshot.make_wrap_point(Point::new(start_row, 0), Bias::Left).row();
+                    let end_wrap_row = wrap_snapshot.make_wrap_point(Point::new(end_row, 0), Bias::Left).row();
+                    let start = wrap_snapshot.prev_row_boundary(WrapPoint::new(start_wrap_row, 0));
+                    let end = wrap_snapshot
+                        .next_row_boundary(WrapPoint::new(end_wrap_row, 0))
+                        .unwrap_or_else(|| wrap_snapshot.max_point().row() + WrapRow(1));
+                    edits.push(Edit { old: start..end, new: start..end });
+                }
+            }
+        }
+
+        self.block_map.sync(
+            &wrap_snapshot,
+            edits,
+            self.companion.as_ref().map(BlockMapWriterCompanion::companion_view),
+        );
+        if let Some(companion) = &mut self.companion
+            && let Some(inverse) = &mut companion.inverse
+        {
+            inverse.companion_writer.resize(companion_heights);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, block_ids: &FxHashSet<CustomBlockId>) {
+        let wrap_snapshot = &*self.block_map.wrap_snapshot.borrow();
+        let buffer = wrap_snapshot.buffer_snapshot();
+        let mut edits = Patch::default();
+        let mut last_block_buffer_row = None;
+        let mut previous_wrap_row_range: Option<Range<WrapRow>> = None;
+        let mut companion_block_ids: FxHashSet<CustomBlockId> = FxHashSet::default();
+        self.block_map.custom_blocks.retain(|block| {
+            if block_ids.contains(&block.id) {
+                let start = block.placement.start().to_point(buffer);
+                let end = block.placement.end().to_point(buffer);
+                if last_block_buffer_row != Some(end.row) {
+                    last_block_buffer_row = Some(end.row);
+                    let start_wrap_row = wrap_snapshot.make_wrap_point(Point::new(start.row, 0), Bias::Left).row();
+                    let end_wrap_row = wrap_snapshot.make_wrap_point(Point::new(end.row, 0), Bias::Left).row();
+                    let (start_row, end_row) = {
+                        previous_wrap_row_range
+                            .take_if(|range| !range.contains(&start_wrap_row) || !range.contains(&end_wrap_row));
+                        let range = previous_wrap_row_range.get_or_insert_with(|| {
+                            let start_row = wrap_snapshot.prev_row_boundary(WrapPoint::new(start_wrap_row, 0));
+                            let end_row = wrap_snapshot
+                                .next_row_boundary(WrapPoint::new(end_wrap_row, 0))
+                                .unwrap_or_else(|| wrap_snapshot.max_point().row() + WrapRow(1));
+                            start_row..end_row
+                        });
+                        (range.start, range.end)
+                    };
+
+                    edits.push(Edit { old: start_row..end_row, new: start_row..end_row });
+                }
+                if let Some(companion) = &self.companion
+                    && companion.inverse.is_some()
+                {
+                    companion_block_ids.extend(
+                        companion
+                            .companion
+                            .custom_block_to_balancing_block(companion.display_map_id)
+                            .borrow()
+                            .get(&block.id)
+                            .copied(),
+                    );
+                }
+                false
+            } else {
+                true
+            }
+        });
+        self.block_map.custom_blocks_by_id.retain(|id, _| !block_ids.contains(id));
+
+        self.block_map.sync(wrap_snapshot, edits, self.companion.as_ref().map(BlockMapWriterCompanion::companion_view));
+        if let Some(companion) = &mut self.companion
+            && let Some(inverse) = &mut companion.inverse
+        {
+            companion
+                .companion
+                .custom_block_to_balancing_block(companion.display_map_id)
+                .borrow_mut()
+                .retain(|id, _| !block_ids.contains(id));
+            inverse.companion_writer.remove(&companion_block_ids);
+        }
+    }
+
+    pub(crate) fn remove_intersecting_replace_blocks(
+        &mut self,
+        ranges: impl IntoIterator<Item = Range<MultiBufferOffset>>,
+        inclusive: bool,
+    ) {
+        let wrap_snapshot = self.block_map.wrap_snapshot.borrow();
+        let mut blocks_to_remove = FxHashSet::default();
+        for range in ranges {
+            for block in self.blocks_intersecting_buffer_range(range, inclusive) {
+                if matches!(block.placement, BlockPlacement::Replace(_)) {
+                    blocks_to_remove.insert(block.id);
+                }
+            }
+        }
+        drop(wrap_snapshot);
+        self.remove(&blocks_to_remove);
+    }
+
+    pub(crate) fn fold_buffers(
+        &mut self,
+        buffer_ids: impl IntoIterator<Item = BufferId>,
+        multi_buffer: &MultiBuffer,
+        cx: &App,
+    ) {
+        self.fold_or_unfold_buffers(true, buffer_ids, multi_buffer, cx);
+    }
+
+    pub(crate) fn unfold_buffers(
+        &mut self,
+        buffer_ids: impl IntoIterator<Item = BufferId>,
+        multi_buffer: &MultiBuffer,
+        cx: &App,
+    ) {
+        self.fold_or_unfold_buffers(false, buffer_ids, multi_buffer, cx);
+    }
+
+    fn fold_or_unfold_buffers(
+        &mut self,
+        fold: bool,
+        buffer_ids: impl IntoIterator<Item = BufferId>,
+        multi_buffer: &MultiBuffer,
+        cx: &App,
+    ) {
+        let multi_buffer_snapshot = multi_buffer.snapshot(cx);
+        let mut ranges = Vec::new();
+        let mut companion_buffer_ids = FxHashSet::default();
+        for buffer_id in buffer_ids {
+            // Every edit unfolds its buffer; only a real change needs the buffer's rows re-synced.
+            if set_buffer_folded(&mut self.block_map.folded_buffers, buffer_id, fold) {
+                ranges.extend(multi_buffer_snapshot.range_for_buffer(buffer_id));
+            }
+            if let Some(companion) = &self.companion
+                && companion.inverse.is_some()
+                && let Some(diff) = multi_buffer_snapshot.diff_for_buffer_id(buffer_id)
+            {
+                let companion_buffer_id = if companion.companion.is_rhs(companion.display_map_id) {
+                    diff.base_text().buffer_id()
+                } else {
+                    diff.buffer_id()
+                };
+                companion_buffer_ids.insert(companion_buffer_id);
+            }
+        }
+        ranges.sort_unstable_by_key(|range| range.start);
+
+        let mut edits = Patch::default();
+        let wrap_snapshot = self.block_map.wrap_snapshot.borrow().clone();
+        for range in ranges {
+            let last_edit_row = cmp::min(
+                wrap_snapshot.make_wrap_point(range.end, Bias::Right).row() + WrapRow(1),
+                wrap_snapshot.max_point().row(),
+            ) + WrapRow(1);
+            let range = wrap_snapshot.make_wrap_point(range.start, Bias::Left).row()..last_edit_row;
+            edits.push(Edit { old: range.clone(), new: range });
+        }
+
+        self.block_map.sync(
+            &wrap_snapshot,
+            edits.clone(),
+            self.companion.as_ref().map(BlockMapWriterCompanion::companion_view),
+        );
+        if let Some(companion) = &mut self.companion
+            && let Some(inverse) = &mut companion.inverse
+        {
+            inverse.companion_writer.fold_or_unfold_buffers(
+                fold,
+                companion_buffer_ids,
+                inverse.companion_multibuffer,
+                cx,
+            );
+        }
+    }
+
+    fn blocks_intersecting_buffer_range(
+        &self,
+        range: Range<MultiBufferOffset>,
+        inclusive: bool,
+    ) -> &[Arc<CustomBlock>] {
+        if range.is_empty() && !inclusive {
+            return &[];
+        }
+        let wrap_snapshot = self.block_map.wrap_snapshot.borrow();
+        let buffer = wrap_snapshot.buffer_snapshot();
+
+        let start_block_ix = match self.block_map.custom_blocks.binary_search_by(|block| {
+            let block_end = block.end().to_offset(buffer);
+            block_end.cmp(&range.start).then(Ordering::Greater)
+        }) {
+            Ok(ix) | Err(ix) => ix,
+        };
+        let end_block_ix = match self.block_map.custom_blocks[start_block_ix..].binary_search_by(|block| {
+            let block_start = block.start().to_offset(buffer);
+            block_start.cmp(&range.end).then(if inclusive { Ordering::Less } else { Ordering::Greater })
+        }) {
+            Ok(ix) | Err(ix) => ix,
+        };
+
+        &self.block_map.custom_blocks[start_block_ix..][..end_block_ix]
+    }
+}
+
+impl BlockSnapshot {
+    /// Whether `other` places the same blocks around the same wrapped rows.
+    pub(super) fn same_layout(&self, other: &BlockSnapshot) -> bool {
+        self.transforms.ptr_eq(&other.transforms)
+            && self.custom_blocks_by_id.ptr_eq(&other.custom_blocks_by_id)
+            && self.buffer_header_height == other.buffer_header_height
+            && self.excerpt_header_height == other.excerpt_header_height
+            && self.buffers_with_disabled_headers == other.buffers_with_disabled_headers
+            && self.wrap_snapshot.same_layout(&other.wrap_snapshot)
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_replacement_blocks(&self) -> bool {
+        self.transforms.summary().has_replacement_blocks
+    }
+
+    pub(crate) fn chunks<'a>(
+        &'a self,
+        rows: Range<BlockRow>,
+        language_aware: LanguageAwareStyling,
+        highlights: Highlights<'a>,
+    ) -> BlockChunks<'a> {
+        let max_output_row = cmp::min(rows.end, self.transforms.summary().output_rows);
+
+        let mut cursor = self.transforms.cursor::<Dimensions<BlockRow, WrapRow>>(());
+        cursor.seek(&rows.start, Bias::Right);
+        let transform_output_start = cursor.start().0;
+        let transform_input_start = cursor.start().1;
+
+        let mut input_start = transform_input_start;
+        let mut input_end = transform_input_start;
+        if let Some(transform) = cursor.item()
+            && transform.block.is_none()
+        {
+            input_start += rows.start - transform_output_start;
+            input_end += cmp::min(rows.end - transform_output_start, RowDelta(transform.summary.input_rows.0));
+        }
+
+        BlockChunks {
+            input_chunks: self.wrap_snapshot.chunks(input_start..input_end, language_aware, highlights),
+            input_chunk: Chunk::default(),
+            transforms: cursor,
+            output_row: rows.start,
+            line_count_overflow: RowDelta(0),
+            max_output_row,
+        }
+    }
+
+    pub(super) fn row_infos(&self, start_row: BlockRow) -> BlockRows<'_> {
+        let mut cursor = self.transforms.cursor::<Dimensions<BlockRow, WrapRow>>(());
+        cursor.seek(&start_row, Bias::Right);
+        let Dimensions(output_start, input_start, ()) = cursor.start();
+        let overshoot = if cursor.item().is_some_and(|transform| transform.block.is_none()) {
+            start_row - *output_start
+        } else {
+            RowDelta(0)
+        };
+        let input_start_row = *input_start + overshoot;
+        BlockRows {
+            transforms: cursor,
+            input_rows: self.wrap_snapshot.row_infos(input_start_row),
+            output_row: start_row,
+            started: false,
+        }
+    }
+
+    pub(crate) fn blocks_in_range(&self, rows: Range<BlockRow>) -> impl Iterator<Item = (BlockRow, &Block)> {
+        let mut cursor = self.transforms.cursor::<BlockRow>(());
+        cursor.seek(&rows.start, Bias::Left);
+        while *cursor.start() < rows.start && cursor.end() <= rows.start {
+            cursor.next();
+        }
+
+        iter::from_fn(move || {
+            while let Some(transform) = cursor.item() {
+                let start_row = *cursor.start();
+                if start_row > rows.end
+                    || (start_row == rows.end && transform.block.as_ref().is_some_and(|block| block.height() > 0))
+                {
+                    break;
+                }
+                cursor.next();
+                if let Some(block) = &transform.block {
+                    return Some((start_row, block));
+                }
+            }
+            None
+        })
+    }
+
+    /// Includes excerpt headers and split-diff spacers; a replacement block (folded buffer) is not "above".
+    pub(crate) fn block_rows_above(&self, row: BlockRow) -> u32 {
+        let mut cursor = self.transforms.cursor::<BlockRow>(());
+        cursor.seek(&row, Bias::Right);
+        if *cursor.start() != row {
+            return 0;
+        }
+        stacked_block_rows(iter::from_fn(|| {
+            cursor.prev();
+            let block = cursor.item().and_then(|transform| transform.block.as_ref());
+            Some(block.map(|block| (block.height(), block.is_replacement())))
+        }))
+    }
+
+    pub(crate) fn sticky_header_excerpt(&self, position: f64) -> Option<StickyHeaderExcerpt<'_>> {
+        let top_row = position as u32;
+        let mut cursor = self.transforms.cursor::<BlockRow>(());
+        cursor.seek(&BlockRow(top_row), Bias::Right);
+
+        while let Some(transform) = cursor.item() {
+            match &transform.block {
+                Some(Block::ExcerptBoundary { excerpt, .. } | Block::BufferHeader { excerpt, .. }) => {
+                    return Some(StickyHeaderExcerpt { excerpt });
+                }
+                Some(block) if block.is_buffer_header() => return None,
+                _ => cursor.prev(),
+            }
+        }
+
+        None
+    }
+
+    pub(crate) fn block_for_id(&self, block_id: BlockId) -> Option<Block> {
+        let buffer = self.wrap_snapshot.buffer_snapshot();
+        let wrap_point = match block_id {
+            BlockId::Custom(custom_block_id) => {
+                let custom_block = self.custom_blocks_by_id.get(&custom_block_id)?;
+                return Some(Block::Custom(Arc::clone(custom_block)));
+            }
+            BlockId::ExcerptBoundary(start_anchor) => {
+                let start_point = start_anchor.to_point(buffer);
+                self.wrap_snapshot.make_wrap_point(start_point, Bias::Left)
+            }
+            BlockId::FoldedBuffer(buffer_id) => self.wrap_snapshot.make_wrap_point(
+                buffer.anchor_in_excerpt(buffer.excerpts_for_buffer(buffer_id).next()?.context.start)?.to_point(buffer),
+                Bias::Left,
+            ),
+            BlockId::Spacer(_) => return None,
+        };
+        let wrap_row = wrap_point.row();
+
+        let mut cursor = self.transforms.cursor::<WrapRow>(());
+        cursor.seek(&wrap_row, Bias::Left);
+
+        while let Some(transform) = cursor.item() {
+            if let Some(block) = transform.block.as_ref() {
+                if block.id() == block_id {
+                    return Some(block.clone());
+                }
+            } else if *cursor.start() > wrap_row {
+                break;
+            }
+
+            cursor.next();
+        }
+
+        None
+    }
+
+    pub(crate) fn max_point(&self) -> BlockPoint {
+        let row = self.transforms.summary().output_rows.saturating_sub(RowDelta(1));
+        BlockPoint::new(row, self.line_len(row))
+    }
+
+    pub(crate) fn longest_row(&self) -> BlockRow {
+        self.transforms.summary().longest_row
+    }
+
+    pub(super) fn line_len(&self, row: BlockRow) -> u32 {
+        let (start, _, item) = self.transforms.find::<Dimensions<BlockRow, WrapRow>, _>((), &row, Bias::Right);
+        if let Some(transform) = item {
+            let Dimensions(output_start, input_start, ()) = start;
+            let overshoot = row - output_start;
+            if transform.block.is_some() { 0 } else { self.wrap_snapshot.line_len(input_start + overshoot) }
+        } else if row == BlockRow(0) {
+            0
+        } else {
+            panic!("row out of range");
+        }
+    }
+
+    pub(super) fn is_block_line(&self, row: BlockRow) -> bool {
+        let (_, _, item) = self.transforms.find::<BlockRow, _>((), &row, Bias::Right);
+        item.is_some_and(|t| t.block.is_some())
+    }
+
+    pub(super) fn is_line_replaced(&self, row: MultiBufferRow) -> bool {
+        let wrap_point = self.wrap_snapshot.make_wrap_point(Point::new(row.0, 0), Bias::Left);
+        let (_, _, item) = self.transforms.find::<WrapRow, _>((), &wrap_point.row(), Bias::Right);
+        item.is_some_and(|transform| transform.block.as_ref().is_some_and(Block::is_replacement))
+    }
+
+    pub(crate) fn clip_point(&self, point: BlockPoint, bias: Bias) -> BlockPoint {
+        let mut cursor = self.transforms.cursor::<Dimensions<BlockRow, WrapRow>>(());
+        cursor.seek(&BlockRow(point.row), Bias::Right);
+
+        let max_input_row = self.transforms.summary().input_rows;
+        let mut search_left = (bias == Bias::Left && cursor.start().1 > WrapRow(0)) || cursor.end().1 == max_input_row;
+        let mut reversed = false;
+
+        loop {
+            if let Some(transform) = cursor.item() {
+                let Dimensions(output_start_row, input_start_row, ()) = cursor.start();
+                let Dimensions(output_end_row, input_end_row, ()) = cursor.end();
+                let output_start = Point::new(output_start_row.0, 0);
+                let input_start = Point::new(input_start_row.0, 0);
+                let input_end = Point::new(input_end_row.0, 0);
+
+                if let Some(block) = transform.block.as_ref() {
+                    if block.is_replacement()
+                        && (((bias == Bias::Left || search_left) && output_start <= point.0)
+                            || (!search_left && output_start >= point.0))
+                    {
+                        return BlockPoint(output_start);
+                    }
+                } else {
+                    let input_point = if point.row >= output_end_row.0 {
+                        let line_len = self.wrap_snapshot.line_len(input_end_row - RowDelta(1));
+                        self.wrap_snapshot.clip_point(WrapPoint::new(input_end_row - RowDelta(1), line_len), bias)
+                    } else {
+                        let output_overshoot = point.0.saturating_sub(output_start);
+                        self.wrap_snapshot.clip_point(WrapPoint(input_start + output_overshoot), bias)
+                    };
+
+                    if (input_start..input_end).contains(&input_point.0) {
+                        let input_overshoot = input_point.0.saturating_sub(input_start);
+                        return BlockPoint(output_start + input_overshoot);
+                    }
+                }
+
+                if search_left {
+                    cursor.prev();
+                } else {
+                    cursor.next();
+                }
+            } else if reversed {
+                return self.max_point();
+            } else {
+                reversed = true;
+                search_left = !search_left;
+                cursor.seek(&BlockRow(point.row), Bias::Right);
+            }
+        }
+    }
+
+    pub(crate) fn block_point_cursor(&self) -> BlockPointCursor<'_> {
+        BlockPointCursor { snapshot: self, cursor: self.transforms.cursor::<Dimensions<WrapRow, BlockRow>>(()) }
+    }
+
+    pub(crate) fn to_block_point(&self, wrap_point: WrapPoint) -> BlockPoint {
+        let (start, _, item) =
+            self.transforms.find::<Dimensions<WrapRow, BlockRow>, _>((), &wrap_point.row(), Bias::Right);
+        if let Some(transform) = item {
+            if transform.block.is_some() {
+                BlockPoint::new(start.1, 0)
+            } else {
+                let Dimensions(input_start_row, output_start_row, ()) = start;
+                let input_start = Point::new(input_start_row.0, 0);
+                let output_start = Point::new(output_start_row.0, 0);
+                let input_overshoot = wrap_point.0 - input_start;
+                BlockPoint(output_start + input_overshoot)
+            }
+        } else {
+            self.max_point()
+        }
+    }
+
+    pub(crate) fn to_wrap_point(&self, block_point: BlockPoint, bias: Bias) -> WrapPoint {
+        let (start, end, item) =
+            self.transforms.find::<Dimensions<BlockRow, WrapRow>, _>((), &BlockRow(block_point.row), Bias::Right);
+        if let Some(transform) = item {
+            if let Some(block) = transform.block.as_ref() {
+                if block.place_below() {
+                    let wrap_row = start.1 - RowDelta(1);
+                    WrapPoint::new(wrap_row, self.wrap_snapshot.line_len(wrap_row))
+                } else if block.place_above() || bias == Bias::Left {
+                    WrapPoint::new(start.1, 0)
+                } else {
+                    let wrap_row = end.1 - RowDelta(1);
+                    WrapPoint::new(wrap_row, self.wrap_snapshot.line_len(wrap_row))
+                }
+            } else {
+                let overshoot = block_point.row() - start.0;
+                let wrap_row = start.1 + RowDelta(overshoot.0);
+                WrapPoint::new(wrap_row, block_point.column)
+            }
+        } else {
+            self.wrap_snapshot.max_point()
+        }
+    }
+
+    pub(super) fn replacement_block_input_range(&self, row: WrapRow) -> Option<Range<WrapRow>> {
+        let (start, end, item) = self.transforms.find::<WrapRow, _>((), &row, Bias::Right);
+        item?.block.as_ref()?.is_replacement().then_some(start..end)
+    }
+}
+
+impl BlockChunks<'_> {
+    /// Go to the next transform.
+    fn advance(&mut self) {
+        self.input_chunk = Chunk::default();
+        self.transforms.next();
+        while let Some(transform) = self.transforms.item() {
+            if transform.block.as_ref().is_some_and(|block| block.height() == 0) {
+                self.transforms.next();
+            } else {
+                break;
+            }
+        }
+
+        if self.transforms.item().is_some_and(|transform| transform.block.is_none()) {
+            let start_input_row = self.transforms.start().1;
+            let start_output_row = self.transforms.start().0;
+            if start_output_row < self.max_output_row {
+                let end_input_row =
+                    cmp::min(self.transforms.end().1, start_input_row + (self.max_output_row - start_output_row));
+                self.input_chunks.seek(start_input_row..end_input_row);
+            }
+        }
+    }
+}
+
+pub(crate) struct StickyHeaderExcerpt<'a> {
+    pub(crate) excerpt: &'a ExcerptBoundaryInfo,
+}
+
+impl<'a> Iterator for BlockChunks<'a> {
+    type Item = Chunk<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.output_row >= self.max_output_row {
+            return None;
+        }
+
+        if self.line_count_overflow > RowDelta(0) {
+            let lines = self.line_count_overflow.0.min(u128::BITS);
+            self.line_count_overflow.0 -= lines;
+            self.output_row += RowDelta(lines);
+            return Some(Chunk {
+                text: unsafe { str::from_utf8_unchecked(&NEWLINES[..lines as usize]) },
+                chars: 1_u128.unbounded_shl(lines).wrapping_sub(1),
+                ..Default::default()
+            });
+        }
+
+        let transform = self.transforms.item()?;
+        if transform.block.is_some() {
+            let block_start = self.transforms.start().0;
+            let mut block_end = self.transforms.end().0;
+            self.advance();
+            if self.transforms.item().is_none() {
+                block_end -= RowDelta(1);
+            }
+
+            let start_in_block = self.output_row - block_start;
+            let end_in_block = cmp::min(self.max_output_row, block_end) - block_start;
+            let line_count = end_in_block - start_in_block;
+            let lines = RowDelta(line_count.0.min(u128::BITS));
+            self.line_count_overflow = line_count - lines;
+            self.output_row += lines;
+
+            return Some(Chunk {
+                text: unsafe { str::from_utf8_unchecked(&NEWLINES[..lines.0 as usize]) },
+                chars: 1_u128.unbounded_shl(lines.0).wrapping_sub(1),
+                ..Default::default()
+            });
+        }
+
+        if self.input_chunk.text.is_empty() {
+            if let Some(input_chunk) = self.input_chunks.next() {
+                self.input_chunk = input_chunk;
+            } else {
+                if self.output_row < self.max_output_row {
+                    self.output_row.0 += 1;
+                    self.advance();
+                    if self.transforms.item().is_some() {
+                        return Some(Chunk { text: "\n", chars: 1, ..Default::default() });
+                    }
+                }
+                return None;
+            }
+        }
+
+        let transform_end = self.transforms.end().0;
+        let (prefix_rows, prefix_bytes) = offset_for_row(self.input_chunk.text, transform_end - self.output_row);
+        self.output_row += prefix_rows;
+
+        let (prefix, suffix) = self.input_chunk.text.split_at(prefix_bytes);
+        self.input_chunk.text = suffix;
+        self.input_chunk.tabs >>= prefix_bytes.saturating_sub(1);
+        self.input_chunk.chars >>= prefix_bytes.saturating_sub(1);
+        self.input_chunk.newlines >>= prefix_bytes.saturating_sub(1);
+
+        let chunk = Chunk { text: prefix, ..self.input_chunk.clone() };
+
+        if self.output_row == transform_end {
+            self.advance();
+        }
+
+        Some(chunk)
+    }
+}
+
+impl Iterator for BlockRows<'_> {
+    type Item = RowInfo;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.started {
+            self.output_row.0 += 1;
+        } else {
+            self.started = true;
+        }
+
+        if self.output_row >= self.transforms.end().0 {
+            self.transforms.next();
+            while let Some(transform) = self.transforms.item() {
+                if transform.block.as_ref().is_some_and(|block| block.height() == 0) {
+                    self.transforms.next();
+                } else {
+                    break;
+                }
+            }
+
+            let transform = self.transforms.item()?;
+            if transform.block.as_ref().is_none_or(Block::is_replacement) {
+                self.input_rows.seek(self.transforms.start().1);
+            }
+        }
+
+        let transform = self.transforms.item()?;
+        if transform.block.as_ref().is_none_or(|block| {
+            block.is_replacement()
+                && self.transforms.start().0 == self.output_row
+                && matches!(block, Block::FoldedBuffer { .. }).not()
+        }) {
+            self.input_rows.next()
+        } else {
+            Some(RowInfo::default())
+        }
+    }
+}
+
+impl sum_tree::Item for Transform {
+    type Summary = TransformSummary;
+
+    fn summary(&self, _cx: ()) -> Self::Summary {
+        let mut summary = self.summary.clone();
+        summary.has_replacement_blocks = self.block.as_ref().is_some_and(Block::is_replacement);
+        summary
+    }
+}
+
+impl sum_tree::ContextLessSummary for TransformSummary {
+    fn zero() -> Self {
+        TransformSummary::default()
+    }
+
+    fn add_summary(&mut self, summary: &Self) {
+        if summary.longest_row_chars > self.longest_row_chars {
+            self.longest_row = self.output_rows + summary.longest_row;
+            self.longest_row_chars = summary.longest_row_chars;
+        }
+        self.input_rows += summary.input_rows;
+        self.output_rows += summary.output_rows;
+        self.has_replacement_blocks |= summary.has_replacement_blocks;
+    }
+}
+
+impl<'a> sum_tree::Dimension<'a, TransformSummary> for WrapRow {
+    fn zero(_cx: ()) -> Self {
+        WrapRow::default()
+    }
+
+    fn add_summary(&mut self, summary: &'a TransformSummary, (): ()) {
+        *self += summary.input_rows;
+    }
+}
+
+impl<'a> sum_tree::Dimension<'a, TransformSummary> for BlockRow {
+    fn zero(_cx: ()) -> Self {
+        BlockRow::default()
+    }
+
+    fn add_summary(&mut self, summary: &'a TransformSummary, (): ()) {
+        *self += summary.output_rows;
+    }
+}
+
+impl Deref for BlockContext<'_, '_> {
+    type Target = App;
+
+    fn deref(&self) -> &Self::Target {
+        self.app
+    }
+}
+
+impl DerefMut for BlockContext<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.app
+    }
+}
+
+impl CustomBlock {
+    pub(crate) fn render(&self, cx: &mut BlockContext) -> AnyElement {
+        self.render.lock()(cx)
+    }
+
+    pub(crate) const fn start(&self) -> Anchor {
+        *self.placement.start()
+    }
+
+    const fn end(&self) -> Anchor {
+        *self.placement.end()
+    }
+
+    pub(crate) fn properties(&self) -> BlockProperties<Anchor> {
+        BlockProperties {
+            placement: self.placement.clone(),
+            height: self.height,
+            style: self.style,
+            render: Arc::new(|_| {
+                // Not used
+                gpui::Empty.into_any_element()
+            }),
+            priority: self.priority,
+        }
+    }
+}
+
+impl Debug for CustomBlock {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Block")
+            .field("id", &self.id)
+            .field("placement", &self.placement)
+            .field("height", &self.height)
+            .field("style", &self.style)
+            .field("priority", &self.priority)
+            .finish_non_exhaustive()
+    }
+}
+
+// Count the number of bytes prior to a target point. If the string doesn't contain the target
+// point, return its total extent. Otherwise return the target point itself.
+fn offset_for_row(s: &str, target: RowDelta) -> (RowDelta, usize) {
+    let mut row = 0;
+    let mut offset = 0;
+    for (ix, line) in s.split('\n').enumerate() {
+        if ix > 0 {
+            row += 1;
+            offset += 1;
+        }
+        if row >= target.0 {
+            break;
+        }
+        offset += line.len();
+    }
+    (RowDelta(row), offset)
+}
+
+/// The period must evenly divide the line height so consecutive spacers (hunk next to a custom block on
+/// the other side) render without a visible break in the pattern.
+fn spacer_pattern_period(line_height: f32, target_height: f32) -> f32 {
+    let k_approx = line_height / (2.0 * target_height);
+    let k_floor = (k_approx.floor() as u32).max(1);
+    let k_ceil = (k_approx.ceil() as u32).max(1);
+
+    let size_floor = line_height / (2 * k_floor) as f32;
+    let size_ceil = line_height / (2 * k_ceil) as f32;
+
+    if (size_floor - target_height).abs() <= (size_ceil - target_height).abs() { size_floor } else { size_ceil }
+}
+
+pub(crate) fn render_spacer_block(
+    block_id: BlockId,
+    block_height: u32,
+    line_height: Pixels,
+    indent_guide_padding: Pixels,
+    window: &Window,
+) -> AnyElement {
+    let target_size = 16.0;
+    let scale = window.scale_factor();
+    let pattern_size = spacer_pattern_period(f32::from(line_height) * scale, target_size * scale);
+    let color = theme::theme().colors().panel_background;
+    let background = pattern_slash(color, 2.0, pattern_size - 2.0);
+
+    div()
+        .id(block_id)
+        .cursor(CursorStyle::Arrow)
+        .w_full()
+        .h((block_height as f32) * line_height)
+        .flex()
+        .flex_row()
+        .child(div().flex_shrink_0().w(indent_guide_padding).h_full())
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .relative()
+                .overflow_x_hidden()
+                .child(div().absolute().top_0().bottom_0().right_0().left(-indent_guide_padding).bg(background)),
+        )
+        .into_any()
+}
+
+/// `above` walks upward yielding (height, is_replacement), `None` for text; stops at text or a replacement.
+fn stacked_block_rows(above: impl Iterator<Item = Option<(u32, bool)>>) -> u32 {
+    above.map_while(|block| block.filter(|(_, is_replacement)| !is_replacement)).map(|(height, _)| height).sum()
+}
+
+/// Returns whether the buffer's folded state changed.
+fn set_buffer_folded(folded_buffers: &mut FxHashSet<BufferId>, buffer_id: BufferId, fold: bool) -> bool {
+    if fold { folded_buffers.insert(buffer_id) } else { folded_buffers.remove(&buffer_id) }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustc_hash::FxHashSet;
+    use text::BufferId;
+
+    use super::set_buffer_folded;
+    use super::stacked_block_rows;
+
+    #[test]
+    fn set_buffer_folded_reports_changes_only() {
+        let id = BufferId::new(1).unwrap();
+        let mut folded = FxHashSet::default();
+        assert!(!set_buffer_folded(&mut folded, id, false));
+        assert!(set_buffer_folded(&mut folded, id, true));
+        assert!(!set_buffer_folded(&mut folded, id, true));
+        assert!(folded.contains(&id));
+        assert!(set_buffer_folded(&mut folded, id, false));
+        assert!(folded.is_empty());
+    }
+
+    #[test]
+    fn stacked_block_rows_works() {
+        assert_eq!(stacked_block_rows([].into_iter()), 0);
+        assert_eq!(stacked_block_rows([None, Some((2, false))].into_iter()), 0);
+        // A header and a spacer above it, then text.
+        assert_eq!(stacked_block_rows([Some((2, false)), Some((3, false)), None, Some((4, false))].into_iter()), 5);
+        // A folded file right above the header is not part of the stack.
+        assert_eq!(stacked_block_rows([Some((2, false)), Some((1, true)), Some((1, true))].into_iter()), 2);
+    }
+}

@@ -91,7 +91,7 @@ use ui::Scrollbars;
 use ui::utils::ensure_highlight_contrast;
 use ui::utils::merge_highlight_backgrounds;
 
-use crate::parser::CodeBlockKind;
+use crate::markdown::parser::CodeBlockKind;
 
 mod builder;
 mod element;
@@ -442,7 +442,7 @@ impl Markdown {
         }
     }
 
-    pub(crate) fn set_painted_text(&mut self, text: Option<Rc<RefCell<RenderedText>>>) {
+    fn set_painted_text(&mut self, text: Option<Rc<RefCell<RenderedText>>>) {
         self.painted_text = text;
     }
 
@@ -716,7 +716,7 @@ impl ParsedMarkdown {
 
     /// Leading blank lines and HTML comment blocks are skipped: this is the block at the top of
     /// the rendered markdown, whose top margin is removed.
-    pub(crate) fn first_rendered_block_start(&self) -> usize {
+    fn first_rendered_block_start(&self) -> usize {
         let mut in_comment_block = false;
         for (range, event) in self.events.iter() {
             match event {
@@ -795,7 +795,7 @@ impl ParsedMarkdown {
     }
 
     /// Derived from the events alone (no layout), with a newline between blocks; an image is its alt text.
-    pub(crate) fn text_for_range(&self, range: Range<usize>) -> String {
+    fn text_for_range(&self, range: Range<usize>) -> String {
         let mut text = String::new();
         let mut pending_newline = false;
         for (event_range, event) in self.events.iter() {

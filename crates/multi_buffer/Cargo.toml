@@ -5,7 +5,6 @@ edition.workspace = true
 
 [lib]
 doctest = false
-path = "src/multi_buffer.rs"
 
 [dependencies]
 async_macos.workspace = true

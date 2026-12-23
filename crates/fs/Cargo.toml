@@ -5,7 +5,6 @@ edition.workspace = true
 
 [lib]
 doctest = false
-path = "src/fs.rs"
 
 [dependencies]
 app_paths.workspace = true

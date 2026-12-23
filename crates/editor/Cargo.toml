@@ -5,7 +5,6 @@ edition.workspace = true
 
 [lib]
 doctest = false
-path = "src/editor.rs"
 
 [dependencies]
 exception.workspace = true

@@ -5,7 +5,6 @@ edition.workspace = true
 
 [lib]
 doctest = false
-path = "src/project_panel.rs"
 
 [dependencies]
 actions.workspace = true

@@ -218,7 +218,7 @@ impl TerminalView {
     }
 
     /// Sets the marked (pre-edit) text from the IME.
-    pub(crate) fn set_marked_text(&mut self, text: String, cx: &mut Context<Self>) {
+    fn set_marked_text(&mut self, text: String, cx: &mut Context<Self>) {
         if text.is_empty() {
             return self.clear_marked_text(cx);
         }
@@ -227,12 +227,12 @@ impl TerminalView {
     }
 
     /// Gets the current marked range (UTF-16).
-    pub(crate) fn marked_text_range(&self) -> Option<StdRange<usize>> {
+    fn marked_text_range(&self) -> Option<StdRange<usize>> {
         self.ime_state.as_ref().map(|state| 0..state.marked_text.encode_utf16().count())
     }
 
     /// Clears the marked (pre-edit) text state.
-    pub(crate) fn clear_marked_text(&mut self, cx: &mut Context<Self>) {
+    fn clear_marked_text(&mut self, cx: &mut Context<Self>) {
         if self.ime_state.is_some() {
             self.ime_state = None;
             cx.notify();
@@ -240,7 +240,7 @@ impl TerminalView {
     }
 
     /// Commits (sends) the given text to the PTY. Called by InputHandler::replace_text_in_range.
-    pub(crate) fn commit_text(&self, text: &str, cx: &mut Context<Self>) {
+    fn commit_text(&self, text: &str, cx: &mut Context<Self>) {
         if !text.is_empty() {
             self.terminal.update(cx, |term, _| {
                 term.input(text.to_owned().into_bytes());
@@ -248,7 +248,7 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn terminal_bounds(&self, cx: &App) -> TerminalBounds {
+    fn terminal_bounds(&self, cx: &App) -> TerminalBounds {
         self.terminal.read(cx).last_content().terminal_bounds
     }
 

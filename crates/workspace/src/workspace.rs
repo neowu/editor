@@ -144,23 +144,23 @@ use worktree::ProjectEntryId;
 use worktree::Worktree;
 use worktree::WorktreeSettings;
 
-use crate::docks::adjust_active_dock_size_by_px;
-use crate::docks::adjust_open_docks_size_by_px;
-use crate::docks::px_with_ui_font_fallback;
-use crate::item::ItemAttention;
-use crate::item::ItemBufferKind;
-use crate::item_registry::ProjectItemRegistry;
-use crate::mode::DockMotion;
-use crate::mode::GIT_HISTORY_SIDEBAR_WIDTH;
-use crate::mode::ModeView;
-use crate::mode::TerminalLayout;
-use crate::mode::WindowHeader;
-use crate::mode::is_dragged_terminal;
-use crate::notifications::NotificationId;
-use crate::open::prompt_and_open_paths;
-use crate::pane::WorkspaceItemBuilder;
-use crate::serialization::flush_windows_serialization_on_quit;
-use crate::serialization::open_items;
+use crate::workspace::docks::adjust_active_dock_size_by_px;
+use crate::workspace::docks::adjust_open_docks_size_by_px;
+use crate::workspace::docks::px_with_ui_font_fallback;
+use crate::workspace::item::ItemAttention;
+use crate::workspace::item::ItemBufferKind;
+use crate::workspace::item_registry::ProjectItemRegistry;
+use crate::workspace::mode::DockMotion;
+use crate::workspace::mode::GIT_HISTORY_SIDEBAR_WIDTH;
+use crate::workspace::mode::ModeView;
+use crate::workspace::mode::TerminalLayout;
+use crate::workspace::mode::WindowHeader;
+use crate::workspace::mode::is_dragged_terminal;
+use crate::workspace::notifications::NotificationId;
+use crate::workspace::open::prompt_and_open_paths;
+use crate::workspace::pane::WorkspaceItemBuilder;
+use crate::workspace::serialization::flush_windows_serialization_on_quit;
+use crate::workspace::serialization::open_items;
 
 pub mod dock;
 mod docks;
@@ -255,8 +255,8 @@ pub use toolbar::ToolbarItemLocation;
 pub use toolbar::ToolbarItemView;
 pub use workspace_mode::WorkspaceMode;
 
-pub use crate::mode::TerminalModeDelegate;
-pub use crate::mode::set_terminal_mode_delegate;
+pub use crate::workspace::mode::TerminalModeDelegate;
+pub use crate::workspace::mode::set_terminal_mode_delegate;
 
 const SERIALIZATION_THROTTLE_TIME: Duration = Duration::from_millis(200);
 /// Corner radius of the floating pane cards.
@@ -421,7 +421,7 @@ pub struct Workspace {
     window_header: Entity<WindowHeader>,
 
     status_bar: Entity<StatusBar>,
-    pub(crate) modal_layer: Entity<ModalLayer>,
+    modal_layer: Entity<ModalLayer>,
     toast_layer: Entity<ToastLayer>,
     titlebar_item: Option<AnyView>,
     /// Drawn around the window to tell it apart from other windows: an index
@@ -966,7 +966,7 @@ impl Workspace {
     }
 
     /// Schedules a throttled write of the workspace state.
-    pub(crate) fn serialize_workspace(&mut self, window: &Window, cx: &Context<Self>) {
+    fn serialize_workspace(&mut self, window: &Window, cx: &Context<Self>) {
         if self.scheduled_serialize.is_none() {
             self.scheduled_serialize = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(SERIALIZATION_THROTTLE_TIME).await;
@@ -1357,12 +1357,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn active_item_path_changed(
-        &mut self,
-        focus_changed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn active_item_path_changed(&mut self, focus_changed: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(Event::ActiveItemChanged);
         let active_entry = self.active_project_path(cx);
         let active_project_path_changed = self.last_active_project_path.as_ref() != active_entry.as_ref();
@@ -2333,7 +2328,7 @@ pub async fn prepare_windows_to_quit(workspace_windows: &[WindowHandle<Workspace
     true
 }
 
-pub(crate) async fn prepare_window_to_close(
+async fn prepare_window_to_close(
     window: WindowHandle<Workspace>,
     close_intent: CloseIntent,
     cx: &mut AsyncApp,
@@ -2390,7 +2385,7 @@ pub fn with_active_or_new_workspace(
 
 /// The pane to activate when restoring a pane tree: the zoomed one, since it
 /// covers the others, else the one saved as active.
-pub(crate) fn restored_active_pane<T>(active: Option<T>, zoomed: Option<T>) -> Option<T> {
+fn restored_active_pane<T>(active: Option<T>, zoomed: Option<T>) -> Option<T> {
     zoomed.or(active)
 }
 

@@ -265,11 +265,11 @@ use workspace::item::ItemHandle;
 use workspace::notifications::NotifyTaskExt as _;
 use workspace::searchable::SelectSearchOptions;
 
-use crate::inlays::inlay_hints::LspInlayHintData;
-use crate::mouse_context_menu::MenuPosition;
-use crate::runnables::RunnableData;
-use crate::runnables::RunnableTaskStatus;
-use crate::semantic_tokens::SemanticTokenState;
+use crate::editor::inlays::inlay_hints::LspInlayHintData;
+use crate::editor::mouse_context_menu::MenuPosition;
+use crate::editor::runnables::RunnableData;
+use crate::editor::runnables::RunnableTaskStatus;
+use crate::editor::semantic_tokens::SemanticTokenState;
 
 pub mod blink_manager;
 mod clipboard;
@@ -372,7 +372,7 @@ const MULTI_BUFFER_EXCERPT_HEADER_HEIGHT: u32 = 1;
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_LINE_LEN: usize = 1024;
 /// Reserve gutter space for this many line number digits, to avoid resizes as files grow.
-pub(crate) const MIN_LINE_NUMBER_DIGITS: usize = 4;
+const MIN_LINE_NUMBER_DIGITS: usize = 4;
 const MAX_SELECTION_HISTORY_LEN: usize = 1024;
 
 const LSP_REQUEST_DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(50);
@@ -794,7 +794,7 @@ pub struct Editor {
     suppress_selection_callback: bool,
     applicable_language_settings: FxHashMap<Option<LanguageName>, Arc<LanguageSettings>>,
     semantic_token_state: SemanticTokenState,
-    pub(crate) refresh_matching_bracket_highlights_task: Task<()>,
+    refresh_matching_bracket_highlights_task: Task<()>,
     /// One fetch per buffer, so refreshing one buffer never cancels another's.
     refresh_document_symbols_tasks: FxHashMap<BufferId, Shared<Task<()>>>,
     lsp_document_links: LspDocumentLinks,
@@ -846,10 +846,10 @@ impl GutterDimensions {
 /// TextLayoutDetails encompasses everything we need to move vertically
 /// taking into account variable width characters.
 pub(crate) struct TextLayoutDetails {
-    pub(crate) text_system: Rc<WindowTextSystem>,
-    pub(crate) editor_style: EditorStyle,
-    pub(crate) rem_size: Pixels,
-    pub(crate) scroll_anchor: SharedScrollAnchor,
+    text_system: Rc<WindowTextSystem>,
+    editor_style: EditorStyle,
+    rem_size: Pixels,
+    scroll_anchor: SharedScrollAnchor,
 }
 
 struct CharacterDimensions {
@@ -933,7 +933,7 @@ impl SelectionHistory {
     }
 
     /// Records selections for a transaction made outside the editor, keeping any already recorded.
-    pub(crate) fn insert_missing_transaction(
+    fn insert_missing_transaction(
         &mut self,
         transaction_id: TransactionId,
         selections: Arc<[Selection<Anchor>]>,
@@ -993,9 +993,9 @@ struct AutocloseRegion {
 }
 
 /// Outline of the current tabstop, shared with the inline rename box.
-pub(crate) const ACTIVE_TABSTOP_OPACITY: f32 = 0.8;
+const ACTIVE_TABSTOP_OPACITY: f32 = 0.8;
 /// Corner radius of a tabstop outline, as a fraction of the line height.
-pub(crate) const TABSTOP_CORNER_RADIUS: f32 = 0.15;
+const TABSTOP_CORNER_RADIUS: f32 = 0.15;
 
 pub struct RenameTarget {
     range: Range<text::Anchor>,
@@ -1013,7 +1013,7 @@ pub(crate) struct RenameState {
 type SelectSyntaxNodeHistoryState = (Box<[Selection<Anchor>]>, SelectSyntaxNodeScrollBehavior, bool);
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct NavigationData {
+struct NavigationData {
     cursor_anchor: Anchor,
     cursor_position: Point,
     scroll_anchor: ScrollAnchor,
@@ -1046,7 +1046,7 @@ pub(crate) enum MultibufferSelectionMode {
 }
 
 impl Editor {
-    pub(crate) fn text_layout_details(&self, window: &Window, cx: &App) -> TextLayoutDetails {
+    fn text_layout_details(&self, window: &Window, cx: &App) -> TextLayoutDetails {
         TextLayoutDetails {
             text_system: Rc::clone(window.text_system()),
             editor_style: self.style.clone().unwrap_or_else(|| self.create_style(cx)),
@@ -2451,11 +2451,11 @@ impl Editor {
         cx.notify();
     }
 
-    pub(crate) fn set_focused_block(&mut self, focused_block: FocusedBlock) {
+    fn set_focused_block(&mut self, focused_block: FocusedBlock) {
         self.focused_block = Some(focused_block);
     }
 
-    pub(crate) const fn take_focused_block(&mut self) -> Option<FocusedBlock> {
+    const fn take_focused_block(&mut self) -> Option<FocusedBlock> {
         self.focused_block.take()
     }
 
@@ -2901,7 +2901,7 @@ pub(crate) struct LineHighlight {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
-pub(crate) enum UuidVersion {
+enum UuidVersion {
     #[default]
     V4,
     V7,

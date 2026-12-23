@@ -1,0 +1,602 @@
+use core::cmp;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use actions::stash_picker::DropStashItem;
+use actions::stash_picker::ShowStashItem;
+use exception::Exception;
+use fuzzy::StringMatchCandidate;
+use git::stash::StashEntry;
+use gpui::Action as _;
+use gpui::AnyElement;
+use gpui::App;
+use gpui::AppContext as _;
+use gpui::Context;
+use gpui::DismissEvent;
+use gpui::Element as _;
+use gpui::Entity;
+use gpui::EventEmitter;
+use gpui::FluentBuilder as _;
+use gpui::FocusHandle;
+use gpui::Focusable;
+use gpui::InteractiveElement as _;
+use gpui::IntoElement;
+use gpui::Modifiers;
+use gpui::ModifiersChangedEvent;
+use gpui::ParentElement as _;
+use gpui::Rems;
+use gpui::Render;
+use gpui::SharedString;
+use gpui::StatefulInteractiveElement as _;
+use gpui::Styled as _;
+use gpui::Subscription;
+use gpui::Task;
+use gpui::WeakEntity;
+use gpui::Window;
+use picker::Picker;
+use picker::PickerDelegate;
+use project::git_store::Repository;
+use project::git_store::RepositoryEvent;
+use time::OffsetDateTime;
+use time::UtcOffset;
+use ui::Button;
+use ui::ButtonCommon as _;
+use ui::Clickable as _;
+use ui::Color;
+use ui::HighlightedLabel;
+use ui::Icon;
+use ui::IconButton;
+use ui::IconSize;
+use ui::KeyBinding;
+use ui::Label;
+use ui::LabelCommon as _;
+use ui::LabelSize;
+use ui::ListItem;
+use ui::ListItemSpacing;
+use ui::Toggleable as _;
+use ui::Tooltip;
+use ui::h_flex;
+use ui::rems_from_px;
+use ui::v_flex;
+use workspace::ModalView;
+use workspace::Workspace;
+use workspace::notifications::DetachAndPromptErr as _;
+
+use crate::git_ui::commit_view::CommitView;
+
+pub(crate) fn create_embedded(
+    repository: Option<Entity<Repository>>,
+    workspace: WeakEntity<Workspace>,
+    width: Rems,
+    show_footer: bool,
+    window: &mut Window,
+    cx: &mut Context<StashList>,
+) -> StashList {
+    StashList::new_embedded(repository, workspace, width, show_footer, window, cx)
+}
+
+pub(crate) struct StashList {
+    width: Rems,
+    picker: Entity<Picker<StashListDelegate>>,
+    picker_focus_handle: FocusHandle,
+    subscriptions: Vec<Subscription>,
+}
+
+impl StashList {
+    fn new_inner(
+        repository: Option<Entity<Repository>>,
+        workspace: WeakEntity<Workspace>,
+        width: Rems,
+        embedded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subscriptions = Vec::new();
+        let stash_request =
+            repository.clone().map(|repository| repository.read_with(cx, |repo, _| repo.cached_stash()));
+
+        if let Some(repo) = repository.clone() {
+            subscriptions.push(cx.subscribe_in(&repo, window, |this, _, event, window, cx| {
+                if matches!(event, RepositoryEvent::StashEntriesChanged) {
+                    let stash_entries = this.picker.read_with(cx, |picker, cx| {
+                        picker.delegate.repo.clone().map(|repo| repo.read(cx).cached_stash().entries.to_vec())
+                    });
+                    this.picker.update(cx, |this, cx| {
+                        this.delegate.all_stash_entries = stash_entries;
+                        this.refresh(window, cx);
+                    });
+                }
+            }));
+        }
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result: Result<(), Exception> = async {
+                let stash_entries = stash_request.map_or_default(|git_stash| git_stash.entries.to_vec());
+
+                this.update_in(cx, |this, window, cx| {
+                    this.picker.update(cx, |picker, cx| {
+                        picker.delegate.all_stash_entries = Some(stash_entries);
+                        picker.refresh(window, cx);
+                    });
+                })?;
+
+                Ok::<_, Exception>(())
+            }
+            .await;
+            if let Err(error) = result {
+                log::error!("{error:#}");
+            }
+        })
+        .detach();
+
+        let delegate = StashListDelegate::new(repository, workspace, window, cx);
+        let picker = cx.new(|cx| {
+            Picker::uniform_list(delegate, window, cx)
+                .initial_width(width)
+                .show_scrollbar(true)
+                .when(embedded, Picker::embedded)
+        });
+        let picker_focus_handle = picker.focus_handle(cx);
+        picker.update(cx, |picker, _| {
+            picker.delegate.focus_handle = picker_focus_handle.clone();
+            picker.delegate.show_footer = !embedded;
+        });
+
+        Self { width, picker, picker_focus_handle, subscriptions }
+    }
+
+    fn new_embedded(
+        repository: Option<Entity<Repository>>,
+        workspace: WeakEntity<Workspace>,
+        width: Rems,
+        show_footer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new_inner(repository, workspace, width, true, window, cx);
+        this.picker.update(cx, |picker, _| {
+            picker.delegate.show_footer = show_footer;
+        });
+        this.subscriptions.push(cx.subscribe(&this.picker, |_, _, _, cx| {
+            cx.emit(DismissEvent);
+        }));
+        this
+    }
+
+    pub(crate) fn handle_drop_stash(&mut self, _: &DropStashItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.drop_stash_at(picker.delegate.selected_index(), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn handle_show_stash(&mut self, _: &ShowStashItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.show_stash_at(picker.delegate.selected_index(), window, cx);
+        });
+
+        cx.emit(DismissEvent);
+    }
+
+    pub(crate) fn handle_modifiers_changed(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker.update(cx, |picker, _| picker.delegate.modifiers = ev.modifiers);
+    }
+}
+
+impl ModalView for StashList {}
+impl EventEmitter<DismissEvent> for StashList {}
+impl Focusable for StashList {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.picker_focus_handle.clone()
+    }
+}
+
+static STASH_LIST_ACTIONS: std::sync::LazyLock<gpui::ActionTable<StashList>> = std::sync::LazyLock::new(|| {
+    let mut t = gpui::ActionTable::<StashList>::default();
+    t.add(StashList::handle_drop_stash);
+    t.add(StashList::handle_show_stash);
+    t
+});
+
+impl Render for StashList {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("StashList")
+            .w(self.width)
+            .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
+            .action_table(&cx.entity(), &STASH_LIST_ACTIONS)
+            .child(self.picker.clone())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StashEntryMatch {
+    entry: StashEntry,
+    positions: Vec<usize>,
+    formatted_timestamp: String,
+    formatted_absolute_timestamp: String,
+}
+
+struct StashListDelegate {
+    matches: Vec<StashEntryMatch>,
+    all_stash_entries: Option<Vec<StashEntry>>,
+    repo: Option<Entity<Repository>>,
+    workspace: WeakEntity<Workspace>,
+    selected_index: usize,
+    last_query: String,
+    modifiers: Modifiers,
+    focus_handle: FocusHandle,
+    timezone: UtcOffset,
+    show_footer: bool,
+}
+
+impl StashListDelegate {
+    fn new(
+        repo: Option<Entity<Repository>>,
+        workspace: WeakEntity<Workspace>,
+        _window: &mut Window,
+        cx: &Context<StashList>,
+    ) -> Self {
+        let timezone = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+
+        Self {
+            matches: vec![],
+            repo,
+            workspace,
+            all_stash_entries: None,
+            selected_index: 0,
+            last_query: String::default(),
+            modifiers: Modifiers::default(),
+            focus_handle: cx.focus_handle(),
+            timezone,
+            show_footer: false,
+        }
+    }
+
+    fn format_message(ix: usize, message: &String) -> String {
+        format!("#{ix}: {message}")
+    }
+
+    fn format_timestamp(timestamp: i64, timezone: UtcOffset) -> String {
+        let timestamp = OffsetDateTime::from_unix_timestamp(timestamp).unwrap_or_else(|_| OffsetDateTime::now_utc());
+        time_format::format_localized_timestamp(
+            timestamp,
+            OffsetDateTime::now_utc(),
+            timezone,
+            time_format::TimestampFormat::Relative,
+        )
+    }
+
+    fn format_absolute_timestamp(timestamp: i64, timezone: UtcOffset) -> String {
+        let timestamp = OffsetDateTime::from_unix_timestamp(timestamp).unwrap_or_else(|_| OffsetDateTime::now_utc());
+        time_format::format_localized_timestamp(
+            timestamp,
+            OffsetDateTime::now_utc(),
+            timezone,
+            time_format::TimestampFormat::EnhancedAbsolute,
+        )
+    }
+
+    fn drop_stash_at(&self, ix: usize, window: &Window, cx: &Context<Picker<Self>>) {
+        let Some(entry_match) = self.matches.get(ix) else {
+            return;
+        };
+        let stash_index = entry_match.entry.index;
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+
+        cx.spawn(async move |_, cx| {
+            repo.update(cx, |repo, cx| repo.stash_drop(Some(stash_index), cx)).await??;
+            Ok(())
+        })
+        .detach_and_prompt_err("Failed to drop stash", window, cx, |e| Some(e.to_string()));
+    }
+
+    fn show_stash_at(&self, ix: usize, window: &Window, cx: &Context<Picker<Self>>) {
+        let Some(entry_match) = self.matches.get(ix) else {
+            return;
+        };
+        let stash_sha = entry_match.entry.oid.to_string();
+        let stash_index = entry_match.entry.index;
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        CommitView::open(stash_sha, repo.downgrade(), self.workspace.clone(), Some(stash_index), None, window, cx);
+    }
+
+    fn pop_stash(&self, stash_index: usize, window: &Window, cx: &mut Context<Picker<Self>>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+
+        cx.spawn(async move |_, cx| {
+            repo.update(cx, |repo, cx| repo.stash_pop(Some(stash_index), cx)).await?;
+            Ok(())
+        })
+        .detach_and_prompt_err("Failed to pop stash", window, cx, |e| Some(e.to_string()));
+        cx.emit(DismissEvent);
+    }
+
+    fn apply_stash(&self, stash_index: usize, window: &Window, cx: &mut Context<Picker<Self>>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+
+        cx.spawn(async move |_, cx| {
+            repo.update(cx, |repo, cx| repo.stash_apply(Some(stash_index), cx)).await?;
+            Ok(())
+        })
+        .detach_and_prompt_err("Failed to apply stash", window, cx, |e| Some(e.to_string()));
+        cx.emit(DismissEvent);
+    }
+}
+
+impl PickerDelegate for StashListDelegate {
+    type ListItem = ListItem;
+
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        "Select a stash…".into()
+    }
+
+    fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+
+    fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    fn set_selected_index(&mut self, ix: usize, _window: &mut Window, _: &mut Context<Picker<Self>>) {
+        self.selected_index = ix;
+    }
+
+    fn update_matches(&mut self, query: String, window: &mut Window, cx: &mut Context<Picker<Self>>) -> Task<()> {
+        let Some(all_stash_entries) = self.all_stash_entries.clone() else {
+            return Task::ready(());
+        };
+
+        let timezone = self.timezone;
+
+        cx.spawn_in(window, async move |picker, cx| {
+            let matches: Vec<StashEntryMatch> = if query.is_empty() {
+                all_stash_entries
+                    .into_iter()
+                    .map(|entry| {
+                        let formatted_timestamp = Self::format_timestamp(entry.timestamp, timezone);
+                        let formatted_absolute_timestamp = Self::format_absolute_timestamp(entry.timestamp, timezone);
+
+                        StashEntryMatch {
+                            entry,
+                            positions: Vec::new(),
+                            formatted_timestamp,
+                            formatted_absolute_timestamp,
+                        }
+                    })
+                    .collect()
+            } else {
+                let candidates = all_stash_entries
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, entry)| StringMatchCandidate::new(ix, Self::format_message(entry.index, &entry.message)))
+                    .collect::<Vec<StringMatchCandidate>>();
+                fuzzy::match_strings_async(
+                    &candidates,
+                    &query,
+                    fuzzy::Case::Ignore,
+                    fuzzy::LengthPenalty::On,
+                    10000,
+                    &AtomicBool::default(),
+                    cx.background_executor().clone(),
+                )
+                .await
+                .into_iter()
+                .map(|candidate| {
+                    let entry = all_stash_entries[candidate.candidate_id].clone();
+                    let formatted_timestamp = Self::format_timestamp(entry.timestamp, timezone);
+                    let formatted_absolute_timestamp = Self::format_absolute_timestamp(entry.timestamp, timezone);
+
+                    StashEntryMatch {
+                        entry,
+                        positions: candidate.positions,
+                        formatted_timestamp,
+                        formatted_absolute_timestamp,
+                    }
+                })
+                .collect()
+            };
+
+            if let Err(error) = picker.update(cx, |picker, _| {
+                let delegate = &mut picker.delegate;
+                delegate.matches = matches;
+                if delegate.matches.is_empty() {
+                    delegate.selected_index = 0;
+                } else {
+                    delegate.selected_index = cmp::min(delegate.selected_index, delegate.matches.len() - 1);
+                }
+                delegate.last_query = query;
+            }) {
+                log::error!("{error:#}");
+            }
+        })
+    }
+
+    fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(entry_match) = self.matches.get(self.selected_index()) else {
+            return;
+        };
+        let stash_index = entry_match.entry.index;
+        if secondary {
+            self.pop_stash(stash_index, window, cx);
+        } else {
+            self.apply_stash(stash_index, window, cx);
+        }
+    }
+
+    fn dismissed(&mut self, _: &mut Window, cx: &mut Context<Picker<Self>>) {
+        cx.emit(DismissEvent);
+    }
+
+    fn render_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        _window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let entry_match = &self.matches[ix];
+
+        let stash_message = Self::format_message(entry_match.entry.index, &entry_match.entry.message);
+        let positions = entry_match.positions.clone();
+        let stash_label = HighlightedLabel::new(stash_message, positions).truncate().into_any_element();
+
+        let branch_name = entry_match.entry.branch.clone().unwrap_or_default();
+        let branch_info = h_flex()
+            .gap_1p5()
+            .w_full()
+            .child(Label::new(branch_name).truncate().color(Color::Muted).size(LabelSize::Small))
+            .child(Label::new("•").alpha(0.5).color(Color::Muted).size(LabelSize::Small))
+            .child(Label::new(entry_match.formatted_timestamp.clone()).color(Color::Muted).size(LabelSize::Small));
+
+        let view_button = {
+            let focus_handle = self.focus_handle.clone();
+            IconButton::new(("view-stash", ix), icons::EYE)
+                .icon_size(IconSize::Small)
+                .tooltip(move |_, cx| Tooltip::for_action_in("Open Stash", &ShowStashItem, &focus_handle, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.delegate.show_stash_at(ix, window, cx);
+                }))
+        };
+
+        let pop_button = {
+            let focus_handle = self.focus_handle.clone();
+            IconButton::new(("pop-stash", ix), icons::MAXIMIZE_ALT)
+                .icon_size(IconSize::Small)
+                .tooltip(move |_, cx| {
+                    Tooltip::for_action_in("Pop Stash", &actions::menu::SecondaryConfirm, &focus_handle, cx)
+                })
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(actions::menu::SecondaryConfirm.boxed_clone(), cx);
+                })
+        };
+
+        let drop_button = {
+            let focus_handle = self.focus_handle.clone();
+            IconButton::new(("drop-stash", ix), icons::TRASH)
+                .icon_size(IconSize::Small)
+                .tooltip(move |_, cx| Tooltip::for_action_in("Drop Stash", &DropStashItem, &focus_handle, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.delegate.drop_stash_at(ix, window, cx);
+                }))
+        };
+
+        Some(
+            ListItem::new(format!("stash-{ix}"))
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .w_full()
+                        .gap_2p5()
+                        .child(Icon::new(icons::BOX_OPEN).size(IconSize::Small).color(Color::Muted))
+                        .child(
+                            v_flex()
+                                .id(format!("stash-tooltip-{ix}"))
+                                .min_w_0()
+                                .w_full()
+                                .child(stash_label)
+                                .child(branch_info)
+                                .tooltip({
+                                    let stash_message =
+                                        Self::format_message(entry_match.entry.index, &entry_match.entry.message);
+                                    let absolute_timestamp = entry_match.formatted_absolute_timestamp.clone();
+
+                                    Tooltip::element(move |_, _| {
+                                        v_flex()
+                                            .child(Label::new(stash_message.clone()))
+                                            .child(
+                                                Label::new(absolute_timestamp.clone())
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted),
+                                            )
+                                            .into_any_element()
+                                    })
+                                }),
+                        ),
+                )
+                .end_slot(h_flex().gap_0p5().child(view_button).child(pop_button).child(drop_button))
+                .show_end_slot_on_hover(),
+        )
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        Some("No stashes found".into())
+    }
+
+    fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        if !self.show_footer || self.matches.is_empty() {
+            return None;
+        }
+
+        let focus_handle = self.focus_handle.clone();
+
+        Some(
+            h_flex()
+                .w_full()
+                .p_1p5()
+                .gap_0p5()
+                .justify_end()
+                .flex_wrap()
+                .border_t_1()
+                .border_color(theme::theme().colors().border_variant)
+                .child(
+                    Button::new("drop-stash", "Drop")
+                        .key_binding(
+                            KeyBinding::for_action_in(&DropStashItem, &focus_handle, cx)
+                                .map(|kb| kb.size(rems_from_px(12_f32))),
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(DropStashItem.boxed_clone(), cx);
+                        }),
+                )
+                .child(
+                    Button::new("view-stash", "View")
+                        .key_binding(
+                            KeyBinding::for_action_in(&ShowStashItem, &focus_handle, cx)
+                                .map(|kb| kb.size(rems_from_px(12_f32))),
+                        )
+                        .on_click(cx.listener(move |picker, _, window, cx| {
+                            cx.stop_propagation();
+                            let selected_ix = picker.delegate.selected_index();
+                            picker.delegate.show_stash_at(selected_ix, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("pop-stash", "Pop")
+                        .key_binding(
+                            KeyBinding::for_action_in(&actions::menu::SecondaryConfirm, &focus_handle, cx)
+                                .map(|kb| kb.size(rems_from_px(12_f32))),
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(actions::menu::SecondaryConfirm.boxed_clone(), cx);
+                        }),
+                )
+                .child(
+                    Button::new("apply-stash", "Apply")
+                        .key_binding(
+                            KeyBinding::for_action_in(&actions::menu::Confirm, &focus_handle, cx)
+                                .map(|kb| kb.size(rems_from_px(12_f32))),
+                        )
+                        .on_click(|_, window, cx| window.dispatch_action(actions::menu::Confirm.boxed_clone(), cx)),
+                )
+                .into_any(),
+        )
+    }
+}

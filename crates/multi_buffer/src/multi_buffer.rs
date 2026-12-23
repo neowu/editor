@@ -138,7 +138,7 @@ pub struct MultiBuffer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct PathKeyIndex(u64);
+pub(crate) struct PathKeyIndex(u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -196,7 +196,7 @@ struct BufferState {
 }
 
 #[derive(Clone, Debug, Default)]
-struct DiffStateSummary {
+pub(crate) struct DiffStateSummary {
     max_buffer_id: Option<BufferId>,
     added_rows: u32,
     removed_rows: u32,
@@ -232,7 +232,7 @@ fn find_diff_state(diffs: &SumTree<DiffStateSnapshot>, buffer_id: BufferId) -> O
 
 #[derive(Clone)]
 struct BufferStateSnapshot {
-    pub(crate) path_key: PathKey,
+    path_key: PathKey,
     path_key_index: PathKeyIndex,
     buffer_snapshot: BufferSnapshot,
     status: BufferStatus,
@@ -445,17 +445,17 @@ pub struct ExcerptBoundary {
 #[derive(Clone, Debug)]
 pub(crate) struct Excerpt {
     /// The location of the excerpt in the [`MultiBuffer`].
-    pub(crate) path_key: PathKey,
-    pub(crate) path_key_index: PathKeyIndex,
-    pub(crate) buffer_id: BufferId,
+    path_key: PathKey,
+    path_key_index: PathKeyIndex,
+    buffer_id: BufferId,
     /// The range of the buffer to be shown in the excerpt.
-    pub(crate) range: ExcerptRange<text::Anchor>,
+    range: ExcerptRange<text::Anchor>,
 
     /// The last row in the excerpted slice of the buffer.
-    pub(crate) max_buffer_row: BufferRow,
+    max_buffer_row: BufferRow,
     /// A summary of the text in the excerpt.
-    pub(crate) text_summary: TextSummary,
-    pub(crate) has_trailing_newline: bool,
+    text_summary: TextSummary,
+    has_trailing_newline: bool,
 }
 
 /// A range of text from a single [`Buffer`], to be shown as an `Excerpt`.
@@ -482,7 +482,7 @@ impl ExcerptRange<text::Anchor> {
 }
 
 #[derive(Clone, Debug)]
-struct ExcerptSummary {
+pub(crate) struct ExcerptSummary {
     path_key: PathKey,
     path_key_index: Option<PathKeyIndex>,
     max_anchor: Option<text::Anchor>,
@@ -2662,7 +2662,7 @@ impl MultiBufferSnapshot {
         Some(&self.buffers.get(&buffer_id)?.path_key)
     }
 
-    pub(crate) fn path_key_index_for_buffer(&self, buffer_id: BufferId) -> Option<PathKeyIndex> {
+    fn path_key_index_for_buffer(&self, buffer_id: BufferId) -> Option<PathKeyIndex> {
         let snapshot = self.buffers.get(&buffer_id)?;
         Some(snapshot.path_key_index)
     }
@@ -2951,7 +2951,7 @@ impl Excerpt {
         }
     }
 
-    pub(crate) fn contains(&self, anchor: &ExcerptAnchor, snapshot: &MultiBufferSnapshot) -> bool {
+    fn contains(&self, anchor: &ExcerptAnchor, snapshot: &MultiBufferSnapshot) -> bool {
         self.path_key_index == anchor.path
             && self.buffer_id == anchor.text_anchor.buffer_id
             && self.range.contains(&anchor.text_anchor(), self.buffer_snapshot(snapshot))

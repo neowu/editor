@@ -6,7 +6,6 @@ description = "A sum tree data structure, a concurrency-friendly B-tree"
 
 [lib]
 doctest = false
-path = "src/sum_tree.rs"
 
 [dependencies]
 heapless.workspace = true

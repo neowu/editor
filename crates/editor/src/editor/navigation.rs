@@ -1,0 +1,2073 @@
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::iter;
+
+use actions::editor::ExpandExcerpts;
+use actions::editor::ExpandExcerptsDown;
+use actions::editor::ExpandExcerptsUp;
+use actions::editor::FindAllReferences;
+use actions::editor::GoToDefinition;
+use actions::editor::GoToImplementation;
+use actions::editor::GoToNextChange;
+use actions::editor::GoToNextDocumentHighlight;
+use actions::editor::GoToNextReference;
+use actions::editor::GoToNextSymbol;
+use actions::editor::GoToPreviousChange;
+use actions::editor::GoToPreviousDocumentHighlight;
+use actions::editor::GoToPreviousReference;
+use actions::editor::GoToPreviousSymbol;
+use actions::editor::GoToTypeDefinition;
+use actions::editor::MoveLeft;
+use actions::editor::MovePageDown;
+use actions::editor::MovePageUp;
+use actions::editor::MoveRight;
+use actions::editor::MoveToBeginning;
+use actions::editor::MoveToBeginningOfLine;
+use actions::editor::MoveToEnd;
+use actions::editor::MoveToEndOfExcerpt;
+use actions::editor::MoveToEndOfLine;
+use actions::editor::MoveToEndOfParagraph;
+use actions::editor::MoveToEndOfPreviousExcerpt;
+use actions::editor::MoveToNextCommentParagraph;
+use actions::editor::MoveToNextSubwordEnd;
+use actions::editor::MoveToNextWordEnd;
+use actions::editor::MoveToPreviousCommentParagraph;
+use actions::editor::MoveToPreviousSubwordStart;
+use actions::editor::MoveToPreviousWordStart;
+use actions::editor::MoveToStartOfExcerpt;
+use actions::editor::MoveToStartOfNextExcerpt;
+use actions::editor::MoveToStartOfParagraph;
+use actions::editor::OpenSelectedFilename;
+use actions::editor::OpenUrl;
+use actions::editor::SelectDown;
+use actions::editor::SelectLeft;
+use actions::editor::SelectPageDown;
+use actions::editor::SelectPageUp;
+use actions::editor::SelectRight;
+use actions::editor::SelectToBeginning;
+use actions::editor::SelectToBeginningOfLine;
+use actions::editor::SelectToEndOfExcerpt;
+use actions::editor::SelectToEndOfLine;
+use actions::editor::SelectToEndOfParagraph;
+use actions::editor::SelectToEndOfPreviousExcerpt;
+use actions::editor::SelectToNextSubwordEnd;
+use actions::editor::SelectToNextWordEnd;
+use actions::editor::SelectToPreviousSubwordStart;
+use actions::editor::SelectToPreviousWordStart;
+use actions::editor::SelectToStartOfExcerpt;
+use actions::editor::SelectToStartOfNextExcerpt;
+use actions::editor::SelectToStartOfParagraph;
+use actions::editor::SelectUp;
+use exception::Exception;
+use exception::exception;
+use gpui::AppContext as _;
+use multi_buffer::Anchor;
+use multi_buffer::AnchorRangeExt as _;
+use multi_buffer::EXCERPT_CONTEXT_LINES;
+use multi_buffer::MultiBuffer;
+use multi_buffer::MultiBufferOffset;
+use multi_buffer::PathKey;
+use multi_buffer::ToOffset;
+use multi_buffer::ToPoint as _;
+use sum_tree::Bias;
+use text::OffsetRangeExt as _;
+use text::Selection;
+use workspace::searchable::Direction;
+
+use super::Any;
+use super::App;
+use super::Arc;
+use super::Buffer;
+use super::BufferId;
+use super::Context;
+use super::Editor;
+use super::EditorEvent;
+use super::EditorMode;
+use super::Entity;
+use super::EntityId;
+use super::ExpandExcerptDirection;
+use super::FromAnchor as _;
+use super::GotoDefinitionKind;
+use super::ItemHandle as _;
+use super::ItemNavHistory;
+use super::LanguageServerId;
+use super::Location;
+use super::MoveDown;
+use super::MoveUp;
+use super::MultibufferSelectionMode;
+use super::Navigated;
+use super::NavigationData;
+use super::NavigationEntry;
+use super::OutlineItem;
+use super::Pane;
+use super::Point;
+use super::Range;
+use super::Reverse;
+use super::SelectionEffects;
+use super::SelectionGoal;
+use super::Task;
+use super::Window;
+use super::Workspace;
+use super::cmp;
+use super::display_map::HighlightKey;
+use super::display_map::ToDisplayPoint as _;
+use super::future;
+use super::hover_links;
+use super::hover_links::HoverLink;
+use super::hover_links::find_file;
+use super::hover_links::find_url;
+use super::hover_links::find_url_from_range;
+use super::movement;
+use super::scroll::Autoscroll;
+use super::scroll::ScrollOffset;
+use crate::editor::ChangeLocation;
+use crate::editor::references::ReferenceFile;
+use crate::editor::references::ReferenceResults;
+
+/// Lines added to an excerpt per expand step.
+const EXPAND_EXCERPT_LINES: u32 = 20;
+const MIN_NAVIGATION_HISTORY_ROW_DELTA: i64 = 10;
+
+impl Editor {
+    pub(crate) fn move_left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                let cursor = if selection.is_empty() { movement::left(map, selection.start) } else { selection.start };
+                selection.collapse_to(cursor, SelectionGoal::None);
+            });
+        });
+    }
+
+    pub(crate) fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| (movement::left(map, head), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn move_right(&mut self, _: &MoveRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                let cursor = if selection.is_empty() { movement::right(map, selection.end) } else { selection.end };
+                selection.collapse_to(cursor, SelectionGoal::None);
+            });
+        });
+    }
+
+    pub(crate) fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| (movement::right(map, head), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn move_up(&mut self, _: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_rename(true, window, cx).is_some() {
+            return;
+        }
+
+        if self.mode.is_single_line() {
+            cx.propagate();
+            return;
+        }
+
+        let text_layout_details = &self.text_layout_details(window, cx);
+        let selection_count = self.selections.count();
+        let first_selection = self.selections.first_anchor();
+
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                if !selection.is_empty() {
+                    selection.goal = SelectionGoal::None;
+                }
+                let (cursor, goal) = movement::up(map, selection.start, selection.goal, false, text_layout_details);
+                selection.collapse_to(cursor, goal);
+            });
+        });
+
+        if selection_count == 1 && first_selection.range() == self.selections.first_anchor().range() {
+            cx.propagate();
+        }
+    }
+
+    pub(crate) fn select_page_up(&mut self, _: &SelectPageUp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row_count) = self.visible_row_count() else {
+            return;
+        };
+
+        let text_layout_details = &self.text_layout_details(window, cx);
+
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, goal| {
+                movement::up_by_rows(map, head, row_count, goal, false, text_layout_details)
+            });
+        });
+    }
+
+    pub(crate) fn move_page_up(&mut self, action: &MovePageUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_rename(true, window, cx).is_some() {
+            return;
+        }
+
+        if self
+            .context_menu
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|menu| menu.select_first(self.completion_provider.as_deref(), cx))
+        {
+            return;
+        }
+
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+
+        let Some(row_count) = self.visible_row_count() else {
+            return;
+        };
+
+        let effects = if action.center_cursor {
+            SelectionEffects::scroll(Autoscroll::center())
+        } else {
+            SelectionEffects::default()
+        };
+
+        let text_layout_details = &self.text_layout_details(window, cx);
+
+        self.change_selections(effects, window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                if !selection.is_empty() {
+                    selection.goal = SelectionGoal::None;
+                }
+                let (cursor, goal) =
+                    movement::up_by_rows(map, selection.end, row_count, selection.goal, false, text_layout_details);
+                selection.collapse_to(cursor, goal);
+            });
+        });
+    }
+
+    pub(crate) fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        let text_layout_details = &self.text_layout_details(window, cx);
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, goal| movement::up(map, head, goal, false, text_layout_details));
+        });
+    }
+
+    pub(crate) fn move_down(&mut self, _: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_rename(true, window, cx).is_some() {
+            return;
+        }
+
+        if self.mode.is_single_line() {
+            cx.propagate();
+            return;
+        }
+
+        let text_layout_details = &self.text_layout_details(window, cx);
+        let selection_count = self.selections.count();
+        let first_selection = self.selections.first_anchor();
+
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                if !selection.is_empty() {
+                    selection.goal = SelectionGoal::None;
+                }
+                let (cursor, goal) = movement::down(map, selection.end, selection.goal, false, text_layout_details);
+                selection.collapse_to(cursor, goal);
+            });
+        });
+
+        if selection_count == 1 && first_selection.range() == self.selections.first_anchor().range() {
+            cx.propagate();
+        }
+    }
+
+    pub(crate) fn select_page_down(&mut self, _: &SelectPageDown, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row_count) = self.visible_row_count() else {
+            return;
+        };
+
+        let text_layout_details = &self.text_layout_details(window, cx);
+
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, goal| {
+                movement::down_by_rows(map, head, row_count, goal, false, text_layout_details)
+            });
+        });
+    }
+
+    pub(crate) fn move_page_down(&mut self, action: &MovePageDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_rename(true, window, cx).is_some() {
+            return;
+        }
+
+        if self
+            .context_menu
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|menu| menu.select_last(self.completion_provider.as_deref(), cx))
+        {
+            return;
+        }
+
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+
+        let Some(row_count) = self.visible_row_count() else {
+            return;
+        };
+
+        let effects = if action.center_cursor {
+            SelectionEffects::scroll(Autoscroll::center())
+        } else {
+            SelectionEffects::default()
+        };
+
+        let text_layout_details = &self.text_layout_details(window, cx);
+        self.change_selections(effects, window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                if !selection.is_empty() {
+                    selection.goal = SelectionGoal::None;
+                }
+                let (cursor, goal) =
+                    movement::down_by_rows(map, selection.end, row_count, selection.goal, false, text_layout_details);
+                selection.collapse_to(cursor, goal);
+            });
+        });
+    }
+
+    pub(crate) fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        let text_layout_details = &self.text_layout_details(window, cx);
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, goal| movement::down(map, head, goal, false, text_layout_details));
+        });
+    }
+
+    pub(crate) fn move_to_previous_word_start(
+        &mut self,
+        _: &MoveToPreviousWordStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_cursors_with(&mut |map, head, _| {
+                (movement::previous_word_start(map, head, false), SelectionGoal::None)
+            });
+        });
+    }
+
+    pub(crate) fn move_to_previous_subword_start(
+        &mut self,
+        _: &MoveToPreviousSubwordStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_cursors_with(&mut |map, head, _| (movement::previous_subword_start(map, head), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn select_to_previous_word_start(
+        &mut self,
+        _: &SelectToPreviousWordStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| {
+                (movement::previous_word_start(map, head, false), SelectionGoal::None)
+            });
+        });
+    }
+
+    pub(crate) fn select_to_previous_subword_start(
+        &mut self,
+        _: &SelectToPreviousSubwordStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| (movement::previous_subword_start(map, head), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn move_to_next_word_end(&mut self, _: &MoveToNextWordEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_cursors_with(&mut |map, head, _| (movement::next_word_end(map, head, false), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn move_to_next_subword_end(
+        &mut self,
+        _: &MoveToNextSubwordEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_cursors_with(&mut |map, head, _| (movement::next_subword_end(map, head), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn select_to_next_word_end(
+        &mut self,
+        _: &SelectToNextWordEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| (movement::next_word_end(map, head, false), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn select_to_next_subword_end(
+        &mut self,
+        _: &SelectToNextSubwordEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| (movement::next_subword_end(map, head), SelectionGoal::None));
+        });
+    }
+
+    pub fn move_to_beginning_of_line(
+        &mut self,
+        action: &MoveToBeginningOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stop_at_indent = action.stop_at_indent && !self.mode.is_single_line();
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_cursors_with(&mut |map, head, _| {
+                (
+                    movement::indented_line_beginning(map, head, action.stop_at_soft_wraps, stop_at_indent),
+                    SelectionGoal::None,
+                )
+            });
+        });
+    }
+
+    pub(crate) fn select_to_beginning_of_line(
+        &mut self,
+        action: &SelectToBeginningOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stop_at_indent = action.stop_at_indent && !self.mode.is_single_line();
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| {
+                (
+                    movement::indented_line_beginning(map, head, action.stop_at_soft_wraps, stop_at_indent),
+                    SelectionGoal::None,
+                )
+            });
+        });
+    }
+
+    pub fn move_to_end_of_line(&mut self, action: &MoveToEndOfLine, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_cursors_with(&mut |map, head, _| {
+                (movement::line_end(map, head, action.stop_at_soft_wraps), SelectionGoal::None)
+            });
+        });
+    }
+
+    pub(crate) fn select_to_end_of_line(
+        &mut self,
+        action: &SelectToEndOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| {
+                (movement::line_end(map, head, action.stop_at_soft_wraps), SelectionGoal::None)
+            });
+        });
+    }
+
+    pub(crate) fn move_to_start_of_paragraph(
+        &mut self,
+        _: &MoveToStartOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                selection.collapse_to(movement::start_of_paragraph(map, selection.head(), 1), SelectionGoal::None);
+            });
+        });
+    }
+
+    pub(crate) fn move_to_end_of_paragraph(
+        &mut self,
+        _: &MoveToEndOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                selection.collapse_to(movement::end_of_paragraph(map, selection.head(), 1), SelectionGoal::None);
+            });
+        });
+    }
+
+    pub(crate) fn move_to_next_comment_paragraph(
+        &mut self,
+        _: &MoveToNextCommentParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        // Keep the destination paragraph near the top of the viewport so the
+        // whole paragraph below the caret stays visible after a jump.
+        self.change_selections(SelectionEffects::scroll(Autoscroll::top_relative(5.0)), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                selection.collapse_to(
+                    movement::comment_paragraph(map, selection.head(), Direction::Next),
+                    SelectionGoal::None,
+                );
+            });
+        });
+    }
+
+    pub(crate) fn move_to_previous_comment_paragraph(
+        &mut self,
+        _: &MoveToPreviousCommentParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        // Keep the destination paragraph near the top of the viewport so the
+        // whole paragraph below the caret stays visible after a jump.
+        self.change_selections(SelectionEffects::scroll(Autoscroll::top_relative(5.0)), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                selection.collapse_to(
+                    movement::comment_paragraph(map, selection.head(), Direction::Prev),
+                    SelectionGoal::None,
+                );
+            });
+        });
+    }
+
+    pub(crate) fn select_to_start_of_paragraph(
+        &mut self,
+        _: &SelectToStartOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| (movement::start_of_paragraph(map, head, 1), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn select_to_end_of_paragraph(
+        &mut self,
+        _: &SelectToEndOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| (movement::end_of_paragraph(map, head, 1), SelectionGoal::None));
+        });
+    }
+
+    pub(crate) fn move_to_start_of_excerpt(
+        &mut self,
+        _: &MoveToStartOfExcerpt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                selection.collapse_to(
+                    movement::start_of_excerpt(map, selection.head(), Direction::Prev),
+                    SelectionGoal::None,
+                );
+            });
+        });
+    }
+
+    pub(crate) fn move_to_start_of_next_excerpt(
+        &mut self,
+        _: &MoveToStartOfNextExcerpt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                selection.collapse_to(
+                    movement::start_of_excerpt(map, selection.head(), Direction::Next),
+                    SelectionGoal::None,
+                );
+            });
+        });
+    }
+
+    pub(crate) fn move_to_end_of_excerpt(
+        &mut self,
+        _: &MoveToEndOfExcerpt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                selection
+                    .collapse_to(movement::end_of_excerpt(map, selection.head(), Direction::Next), SelectionGoal::None);
+            });
+        });
+    }
+
+    pub(crate) fn move_to_end_of_previous_excerpt(
+        &mut self,
+        _: &MoveToEndOfPreviousExcerpt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_with(&mut |map, selection| {
+                selection
+                    .collapse_to(movement::end_of_excerpt(map, selection.head(), Direction::Prev), SelectionGoal::None);
+            });
+        });
+    }
+
+    pub(crate) fn select_to_start_of_excerpt(
+        &mut self,
+        _: &SelectToStartOfExcerpt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| {
+                (movement::start_of_excerpt(map, head, Direction::Prev), SelectionGoal::None)
+            });
+        });
+    }
+
+    pub(crate) fn select_to_start_of_next_excerpt(
+        &mut self,
+        _: &SelectToStartOfNextExcerpt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| {
+                (movement::start_of_excerpt(map, head, Direction::Next), SelectionGoal::None)
+            });
+        });
+    }
+
+    pub(crate) fn select_to_end_of_excerpt(
+        &mut self,
+        _: &SelectToEndOfExcerpt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| {
+                (movement::end_of_excerpt(map, head, Direction::Next), SelectionGoal::None)
+            });
+        });
+    }
+
+    pub(crate) fn select_to_end_of_previous_excerpt(
+        &mut self,
+        _: &SelectToEndOfPreviousExcerpt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.move_heads_with(&mut |map, head, _| {
+                (movement::end_of_excerpt(map, head, Direction::Prev), SelectionGoal::None)
+            });
+        });
+    }
+
+    pub(crate) fn move_to_beginning(&mut self, _: &MoveToBeginning, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.select_ranges(vec![Anchor::Min..Anchor::Min]);
+        });
+    }
+
+    pub(crate) fn select_to_beginning(&mut self, _: &SelectToBeginning, window: &mut Window, cx: &mut Context<Self>) {
+        let mut selection = self.selections.last::<Point>(&self.display_snapshot(cx));
+        selection.set_head(Point::zero(), SelectionGoal::None);
+        self.change_selections(SelectionEffects::default(), window, cx, |s| {
+            s.select(vec![selection]);
+        });
+    }
+
+    pub fn move_to_end(&mut self, _: &MoveToEnd, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.mode, EditorMode::SingleLine) {
+            cx.propagate();
+            return;
+        }
+        let cursor = self.buffer.read(cx).read(cx).len();
+        self.change_selections(SelectionEffects::default(), window, cx, |s| s.select_ranges(vec![cursor..cursor]));
+    }
+
+    pub fn set_nav_history(&mut self, nav_history: Option<ItemNavHistory>) {
+        self.nav_history = nav_history;
+    }
+
+    pub(crate) fn expand_excerpts(&mut self, _: &ExpandExcerpts, _: &mut Window, cx: &mut Context<Self>) {
+        self.expand_excerpts_for_direction(ExpandExcerptDirection::UpAndDown, cx);
+    }
+
+    pub(crate) fn expand_excerpts_down(&mut self, _: &ExpandExcerptsDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.expand_excerpts_for_direction(ExpandExcerptDirection::Down, cx);
+    }
+
+    pub(crate) fn expand_excerpts_up(&mut self, _: &ExpandExcerptsUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.expand_excerpts_for_direction(ExpandExcerptDirection::Up, cx);
+    }
+
+    pub fn go_to_opened_buffer_point(
+        &mut self,
+        point: Point,
+        active_before_open: &[EntityId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to_opened_buffer_range(point..point, active_before_open, window, cx);
+    }
+
+    /// Jumps right after this editor was opened. Its old cursor is recorded only if it was
+    /// the active item before the open; otherwise leaving that item recorded the origin.
+    pub fn go_to_opened_buffer_range(
+        &mut self,
+        range: Range<Point>,
+        active_before_open: &[EntityId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let record_nav_history = was_active_before_open(cx.entity_id(), active_before_open);
+        self.go_to_singleton_buffer_range_impl(range, record_nav_history, window, cx);
+    }
+
+    pub(crate) fn go_to_next_document_highlight(
+        &mut self,
+        _: &GoToNextDocumentHighlight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to_document_highlight_before_or_after_position(Direction::Next, window, cx);
+    }
+
+    pub(crate) fn go_to_prev_document_highlight(
+        &mut self,
+        _: &GoToPreviousDocumentHighlight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to_document_highlight_before_or_after_position(Direction::Prev, window, cx);
+    }
+
+    pub(crate) fn go_to_definition(
+        &self,
+        _: &GoToDefinition,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Navigated, Exception>> {
+        let definition = self.go_to_definition_of_kind(GotoDefinitionKind::Symbol, window, cx);
+        cx.spawn_in(window, async move |editor, cx| {
+            if definition.await? == Navigated::Yes {
+                return Ok(Navigated::Yes);
+            }
+            editor.update_in(cx, |editor, window, cx| editor.go_to_declaration_or_references(window, cx))?.await
+        })
+    }
+
+    /// Fallback when the cursor is already on a definition: a declaration elsewhere (rust-analyzer
+    /// answers the trait item for an impl item) wins over listing references.
+    pub(crate) fn go_to_declaration_or_references(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Navigated, Exception>> {
+        let declaration = self.go_to_definition_of_kind(GotoDefinitionKind::Declaration, window, cx);
+        cx.spawn_in(window, async move |editor, cx| {
+            match declaration.await {
+                Ok(Navigated::Yes) => return Ok(Navigated::Yes),
+                Ok(Navigated::No) => {}
+                Err(error) => log::error!("{error:#}"),
+            }
+            match editor
+                .update_in(cx, |editor, window, cx| editor.find_all_references(&FindAllReferences, window, cx))?
+            {
+                Some(references) => references.await,
+                None => Ok(Navigated::No),
+            }
+        })
+    }
+
+    pub(crate) fn go_to_implementation(
+        &self,
+        _: &GoToImplementation,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Navigated, Exception>> {
+        self.go_to_definition_of_kind(GotoDefinitionKind::Implementation, window, cx)
+    }
+
+    pub(crate) fn go_to_type_definition(
+        &self,
+        _: &GoToTypeDefinition,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Navigated, Exception>> {
+        self.go_to_definition_of_kind(GotoDefinitionKind::Type, window, cx)
+    }
+
+    pub(crate) fn open_url(&mut self, _: &OpenUrl, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.selections.newest_anchor();
+        let head = selection.head();
+        let tail = selection.tail();
+
+        let Some((buffer, start_position)) = self.buffer.read(cx).text_anchor_for_position(head, cx) else {
+            return;
+        };
+
+        let end_position = if head == tail {
+            None
+        } else {
+            let Some((_, pos)) = self.buffer.read(cx).text_anchor_for_position(tail, cx) else {
+                return;
+            };
+            Some(pos)
+        };
+
+        let url_finder = cx.spawn_in(window, async move |_editor, cx| {
+            let url = if let Some(end_pos) = end_position {
+                find_url_from_range(&buffer, start_position..end_pos, cx)
+            } else {
+                find_url(&buffer, start_position, cx).map(|(_, url)| url)
+            };
+
+            if let Some(url) = url {
+                cx.update(|_window, cx| {
+                    cx.open_url(&url);
+                })?;
+            }
+
+            Ok::<_, Exception>(())
+        });
+
+        url_finder.detach();
+    }
+
+    pub(crate) fn open_selected_filename(
+        &mut self,
+        _: &OpenSelectedFilename,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace() else {
+            return;
+        };
+
+        let position = self.selections.newest_anchor().head();
+
+        let Some((buffer, buffer_position)) = self.buffer.read(cx).text_anchor_for_position(position, cx) else {
+            return;
+        };
+
+        let project = self.project.clone();
+
+        cx.spawn_in(window, async move |_, cx| {
+            let result = find_file(&buffer, project, buffer_position, cx).await;
+
+            if let Some((_, file_target)) = result {
+                let active_before_open = workspace.read_with(cx, Workspace::active_item_id);
+                let item = workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        workspace.open_resolved_path(file_target.resolved_path.clone(), window, cx)
+                    })?
+                    .await?;
+
+                file_target.navigate_item_to_position(&*item, active_before_open.as_slice(), cx);
+            }
+            Ok::<_, Exception>(())
+        })
+        .detach();
+    }
+
+    fn go_to_reference_before_or_after_position(
+        &self,
+        direction: Direction,
+        count: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<(), Exception>>> {
+        let selection = self.selections.newest_anchor();
+        let head = selection.head();
+
+        let (buffer, text_head) = self.semantics_position(head, cx)?;
+        let references = self.semantics_provider.clone()?.references(&buffer, text_head, cx)?;
+        Some(cx.spawn_in(window, async move |editor, cx| -> Result<(), Exception> {
+            let Some(locations) = references.await? else {
+                return Ok(());
+            };
+
+            if locations.is_empty() {
+                // totally normal - the cursor may be on something which is not
+                // a symbol (e.g. a keyword)
+                log::info!("no references found under cursor");
+                return Ok(());
+            }
+
+            let multi_buffer = editor.read_with(cx, |editor, _| editor.buffer().clone())?;
+
+            let (locations, current_location_index) = multi_buffer.update(cx, |multi_buffer, cx| {
+                let multi_buffer_snapshot = multi_buffer.snapshot(cx);
+                let mut locations = locations
+                    .into_iter()
+                    .filter_map(|loc| {
+                        let start = multi_buffer_snapshot.anchor_in_excerpt(loc.range.start)?;
+                        let end = multi_buffer_snapshot.anchor_in_excerpt(loc.range.end)?;
+                        Some(start..end)
+                    })
+                    .collect::<Vec<_>>();
+                // An O(n) version exists, but the list is small and it isn't worth the complexity.
+                locations.sort_unstable_by(|l, r| l.start.cmp(&r.start, &multi_buffer_snapshot));
+
+                let head_offset = head.to_offset(&multi_buffer_snapshot);
+
+                let current_location_index = locations.iter().position(|loc| {
+                    loc.start.to_offset(&multi_buffer_snapshot) <= head_offset
+                        && loc.end.to_offset(&multi_buffer_snapshot) >= head_offset
+                });
+
+                (locations, current_location_index)
+            });
+
+            let Some(current_location_index) = current_location_index else {
+                // This indicates something has gone wrong, because we already
+                // handle the "no references" case above
+                log::error!("failed to find current reference under cursor. Total references: {}", locations.len());
+                return Ok(());
+            };
+
+            let destination_location_index = match direction {
+                Direction::Next => (current_location_index + count) % locations.len(),
+                Direction::Prev => {
+                    (current_location_index + locations.len() - count % locations.len()) % locations.len()
+                }
+            };
+
+            // Avoid jumping to the current location, which would pollute the jumplist.
+            if current_location_index == destination_location_index {
+                return Ok(());
+            }
+
+            let Range { start, end } = locations[destination_location_index];
+
+            editor.update_in(cx, |editor, window, cx| {
+                let effects = SelectionEffects::scroll(Autoscroll::center());
+
+                editor.unfold_ranges(&[start..end], false, false, cx);
+                editor.change_selections(effects, window, cx, |s| {
+                    s.select_ranges([start..start]);
+                });
+            })?;
+
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn find_all_references(
+        &mut self,
+        _: &FindAllReferences,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<Navigated, Exception>>> {
+        let selection = self.selections.newest_anchor();
+        let multi_buffer = self.buffer.read(cx);
+        let multi_buffer_snapshot = multi_buffer.snapshot(cx);
+        let selection_offset = selection.map(|anchor| anchor.to_offset(&multi_buffer_snapshot));
+        let head = selection_offset.head();
+
+        let head_anchor = multi_buffer_snapshot
+            .anchor_at(head, if head < selection_offset.tail() { Bias::Right } else { Bias::Left });
+
+        match self
+            .find_all_references_task_sources
+            .binary_search_by(|anchor| anchor.cmp(&head_anchor, &multi_buffer_snapshot))
+        {
+            Ok(_) => {
+                log::info!("Ignoring repeated FindAllReferences invocation with the position of already running task");
+                return None;
+            }
+            Err(i) => {
+                self.find_all_references_task_sources.insert(i, head_anchor);
+            }
+        }
+
+        let (buffer, head) = self.semantics_position(head, cx)?;
+        let workspace = self.workspace()?;
+        let references = self.semantics_provider.clone()?.references(&buffer, head, cx)?;
+        Some(cx.spawn_in(window, async move |editor, cx| {
+            let _cleanup = cx.on_drop(&editor, move |editor, cx| {
+                let multi_buffer_snapshot = editor.buffer.read(cx).snapshot(cx);
+                if let Ok(i) = editor
+                    .find_all_references_task_sources
+                    .binary_search_by(|anchor| anchor.cmp(&head_anchor, &multi_buffer_snapshot))
+                {
+                    editor.find_all_references_task_sources.remove(i);
+                }
+            });
+
+            let Some(locations) = references.await? else {
+                return Ok::<_, Exception>(Navigated::No);
+            };
+            let mut locations = cx.update(|_, cx| {
+                locations
+                    .into_iter()
+                    .map(|location| {
+                        let buffer = location.buffer.read(cx);
+                        (location.buffer, location.range.to_point(buffer))
+                    })
+                    .fold(HashMap::<_, Vec<_>>::new(), |mut groups, (key, value)| {
+                        groups.entry(key).or_default().push(value);
+                        groups
+                    })
+            })?;
+            if locations.is_empty() {
+                return Ok::<_, Exception>(Navigated::No);
+            }
+            for ranges in locations.values_mut() {
+                ranges.sort_unstable_by_key(|range| (range.start, Reverse(range.end)));
+                ranges.dedup();
+            }
+            workspace.update_in(cx, |workspace, window, cx| {
+                let mut seen = HashSet::new();
+                let target = locations
+                    .iter()
+                    .flat_map(|(k, v)| iter::repeat(k.clone()).zip(v))
+                    .map(|(buffer, location)| buffer.read(cx).text_for_range(location.clone()).collect::<String>())
+                    .filter(|text| !text.contains('\n') && seen.insert(text.clone()))
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let title = if target.is_empty() { "References".to_owned() } else { format!("References to {target}") };
+                Self::open_locations_in_multibuffer(
+                    workspace,
+                    locations,
+                    title,
+                    false,
+                    MultibufferSelectionMode::First,
+                    true,
+                    window,
+                    cx,
+                );
+                Navigated::Yes
+            })
+        }))
+    }
+
+    pub(super) fn navigation_entry(&self, cursor_anchor: Anchor, cx: &mut Context<Self>) -> Option<NavigationEntry> {
+        let history = self.nav_history.clone()?;
+        let data = self.navigation_data(cursor_anchor, cx);
+        Some(history.navigation_entry(Some(Arc::new(data) as Arc<dyn Any + Send + Sync>)))
+    }
+
+    pub(super) fn push_to_nav_history(
+        &mut self,
+        cursor_anchor: Anchor,
+        new_position: Option<Point>,
+        is_deactivate: bool,
+        always: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let data = self.navigation_data(cursor_anchor, cx);
+        if let Some(nav_history) = self.nav_history.as_mut() {
+            if let Some(new_position) = new_position {
+                let row_delta = (new_position.row as i64 - data.cursor_position.row as i64).abs();
+                if row_delta == 0 || (row_delta < MIN_NAVIGATION_HISTORY_ROW_DELTA && !always) {
+                    return;
+                }
+            }
+
+            let cursor_row = data.cursor_position.row;
+            nav_history.push(Some(data), Some(cursor_row), cx);
+            cx.emit(EditorEvent::PushedToNavHistory { anchor: cursor_anchor, is_deactivate });
+        }
+    }
+
+    pub(super) fn expand_excerpt(
+        &mut self,
+        excerpt_anchor: Anchor,
+        direction: ExpandExcerptDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lines_to_expand = EXPAND_EXCERPT_LINES;
+
+        if self.delegate_expand_excerpts {
+            cx.emit(EditorEvent::ExpandExcerptsRequested {
+                excerpt_anchors: vec![excerpt_anchor],
+                lines: lines_to_expand,
+                direction,
+            });
+            return;
+        }
+
+        let current_scroll_position = self.scroll_position(cx);
+        let mut scroll = None;
+
+        if direction == ExpandExcerptDirection::Down {
+            let multi_buffer = self.buffer.read(cx);
+            let snapshot = multi_buffer.snapshot(cx);
+            if let Some((buffer_snapshot, excerpt_range)) = snapshot.excerpt_containing(excerpt_anchor..excerpt_anchor)
+            {
+                let excerpt_end_row = Point::from_anchor(&excerpt_range.context.end, buffer_snapshot).row;
+                let last_row = buffer_snapshot.max_point().row;
+                let lines_below = last_row.saturating_sub(excerpt_end_row);
+                if lines_below >= lines_to_expand {
+                    scroll = Some(current_scroll_position + gpui::Point::new(0.0, lines_to_expand as ScrollOffset));
+                }
+            }
+        }
+        if direction == ExpandExcerptDirection::Up
+            && self.buffer.read(cx).snapshot(cx).excerpt_before(excerpt_anchor).is_none()
+        {
+            scroll = Some(current_scroll_position);
+        }
+
+        self.buffer.update(cx, |buffer, cx| buffer.expand_excerpts([excerpt_anchor], lines_to_expand, direction, cx));
+
+        if let Some(new_scroll_position) = scroll {
+            self.set_scroll_position(new_scroll_position, window, cx);
+        }
+    }
+
+    pub(super) fn go_to_next_change(&mut self, _: &GoToNextChange, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(selections) = self.change_list.next_change(1, Direction::Next).map(<[Anchor]>::to_vec) {
+            self.change_selections(SelectionEffects::default(), window, cx, |s| {
+                let map = s.display_snapshot();
+                s.select_display_ranges(selections.iter().map(|a| {
+                    let point = a.to_display_point(&map);
+                    point..point
+                }));
+            });
+        }
+    }
+
+    pub(super) fn go_to_previous_change(
+        &mut self,
+        _: &GoToPreviousChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(selections) = self.change_list.next_change(1, Direction::Prev).map(<[Anchor]>::to_vec) {
+            self.change_selections(SelectionEffects::default(), window, cx, |s| {
+                let map = s.display_snapshot();
+                s.select_display_ranges(selections.iter().map(|a| {
+                    let point = a.to_display_point(&map);
+                    point..point
+                }));
+            });
+        }
+    }
+
+    pub(crate) fn navigate_to_hover_links(
+        &self,
+        kind: Option<GotoDefinitionKind>,
+        definitions: Vec<HoverLink>,
+        origin: Option<NavigationEntry>,
+        split: bool,
+        window: &Window,
+        cx: &Context<Editor>,
+    ) -> Task<Result<Navigated, Exception>> {
+        // Separate out url and file links, we can only handle one of them at most or an arbitrary number of locations
+        enum UrlOrFile {
+            Url(String),
+            File(hover_links::ResolvedFileTarget),
+        }
+        let mut first_url_or_file = None;
+        let definitions: Vec<_> = definitions
+            .into_iter()
+            .filter_map(|def| match def {
+                HoverLink::Text(link) => Some(Task::ready(Ok::<_, Exception>(Some(link.target)))),
+                HoverLink::LspLocation(lsp_location, server_id) => {
+                    let computation = self.compute_target_location(lsp_location, server_id, window, cx);
+                    Some(cx.background_spawn(computation))
+                }
+                HoverLink::Url(url) => {
+                    first_url_or_file = Some(UrlOrFile::Url(url));
+                    None
+                }
+                HoverLink::File(file_target) => {
+                    first_url_or_file = Some(UrlOrFile::File(file_target));
+                    None
+                }
+            })
+            .collect();
+
+        let workspace = self.workspace();
+
+        cx.spawn_in(window, async move |editor, cx| {
+            let locations: Vec<Location> = future::join_all(definitions)
+                .await
+                .into_iter()
+                .filter_map(Result::transpose)
+                .collect::<Result<_, Exception>>()
+                .map_err(|error| exception!(source = error, "location tasks"))?;
+            let mut locations = cx.update(|_, cx| {
+                locations
+                    .into_iter()
+                    .map(|location| {
+                        let buffer = location.buffer.read(cx);
+                        (location.buffer, location.range.to_point(buffer))
+                    })
+                    .fold(HashMap::<_, Vec<_>>::new(), |mut groups, (key, value)| {
+                        groups.entry(key).or_default().push(value);
+                        groups
+                    })
+            })?;
+            let num_locations = locations.values_mut().map(merge_location_ranges).sum::<usize>();
+
+            if num_locations > 1 {
+                let tab_kind = match kind {
+                    Some(GotoDefinitionKind::Implementation) => "Implementations",
+                    Some(GotoDefinitionKind::Symbol) | None => "Definitions",
+                    Some(GotoDefinitionKind::Declaration) => "Declarations",
+                    Some(GotoDefinitionKind::Type) => "Types",
+                };
+                let title = editor
+                    .update_in(cx, |_, _, cx| {
+                        let mut seen = HashSet::new();
+                        let target = locations
+                            .iter()
+                            .flat_map(|(k, v)| iter::repeat(k.clone()).zip(v))
+                            .map(|(buffer, location)| {
+                                buffer.read(cx).text_for_range(location.clone()).collect::<String>()
+                            })
+                            .filter(|text| !text.contains('\n') && seen.insert(text.clone()))
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if target.is_empty() { tab_kind.to_owned() } else { format!("{tab_kind} for {target}") }
+                    })
+                    .map_err(|error| exception!(source = error, "buffer title"))?;
+
+                let Some(workspace) = workspace else {
+                    return Ok(Navigated::No);
+                };
+
+                let opened = workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        if let Some((target_editor, target_pane)) = Self::open_locations_in_multibuffer(
+                            workspace,
+                            locations,
+                            title,
+                            split,
+                            MultibufferSelectionMode::First,
+                            false,
+                            window,
+                            cx,
+                        ) {
+                            // `target_editor.nav_history` seems to be populated asynchronously when added to a pane.
+                            let mut nav_history =
+                                target_pane.update(cx, |pane, _| pane.nav_history_for_item(&target_editor));
+                            target_editor.update(cx, |editor, cx| {
+                                let nav_data = editor.navigation_data(editor.selections.newest_anchor().head(), cx);
+                                let target = Some(
+                                    nav_history
+                                        .navigation_entry(Some(Arc::new(nav_data) as Arc<dyn Any + Send + Sync>)),
+                                );
+                                nav_history.push_tag(origin, target);
+                            });
+                        }
+                    })
+                    .is_ok();
+
+                Ok::<_, Exception>(Navigated::from_bool(opened))
+            } else if num_locations == 0 {
+                // If there is one url or file, open it directly
+                match first_url_or_file {
+                    Some(UrlOrFile::Url(url)) => {
+                        cx.update(|_window, cx| {
+                            cx.open_url(&url);
+                        })?;
+                        Ok(Navigated::Yes)
+                    }
+                    Some(UrlOrFile::File(file_target)) => {
+                        // TODO(andrew): open as a preview tab like other single-file code navigation
+                        let Some(workspace) = workspace else {
+                            return Ok(Navigated::No);
+                        };
+                        let active_before_open = workspace.read_with(cx, Workspace::active_item_id);
+                        let item = workspace
+                            .update_in(cx, |workspace, window, cx| {
+                                workspace.open_resolved_path(file_target.resolved_path.clone(), window, cx)
+                            })?
+                            .await?;
+
+                        file_target.navigate_item_to_position(&*item, active_before_open.as_slice(), cx);
+
+                        Ok(Navigated::Yes)
+                    }
+                    None => Ok(Navigated::No),
+                }
+            } else {
+                let Some((target_buffer, target_ranges)) = locations.into_iter().next() else {
+                    return Ok(Navigated::No);
+                };
+
+                editor.update_in(cx, |editor, window, cx| {
+                    editor.navigate_to_location(target_buffer, target_ranges, origin, split, workspace, window, cx)
+                })
+            }
+        })
+    }
+
+    fn navigate_to_location(
+        &mut self,
+        target_buffer: Entity<Buffer>,
+        target_ranges: Vec<Range<Point>>,
+        origin: Option<NavigationEntry>,
+        split: bool,
+        workspace: Option<Entity<Workspace>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Navigated {
+        let target_ranges = target_ranges
+            .into_iter()
+            .map(|r| self.range_for_match(&r))
+            .map(collapse_multiline_range)
+            .collect::<Vec<_>>();
+        if !split && Some(&target_buffer) == self.buffer.read(cx).as_singleton().as_ref() {
+            let multibuffer = self.buffer.read(cx);
+            let target_ranges = target_ranges
+                .into_iter()
+                .filter_map(|r| {
+                    let start = multibuffer.buffer_point_to_anchor(&target_buffer, r.start, cx)?;
+                    let end = multibuffer.buffer_point_to_anchor(&target_buffer, r.end, cx)?;
+                    Some(start..end)
+                })
+                .collect::<Vec<_>>();
+            if target_ranges.is_empty() {
+                return Navigated::No;
+            }
+
+            self.change_selections(
+                SelectionEffects::scroll(Autoscroll::center()).nav_history(true).unfold(),
+                window,
+                cx,
+                |s| s.select_anchor_ranges(target_ranges),
+            );
+
+            let target = self.navigation_entry(self.selections.newest_anchor().head(), cx);
+            if let Some(mut nav_history) = self.nav_history.clone() {
+                nav_history.push_tag(origin, target);
+            }
+        } else {
+            let Some(workspace) = workspace else {
+                return Navigated::No;
+            };
+            let pane = workspace.read(cx).active_pane().clone();
+
+            window.defer(cx, move |window, cx| {
+                let (target_editor, target_pane): (Entity<Self>, Entity<Pane>) =
+                    workspace.update(cx, |workspace, cx| {
+                        let requested_pane =
+                            if split { workspace.adjacent_pane(window, cx) } else { workspace.active_pane().clone() };
+
+                        let editor = workspace.open_project_item(
+                            split.then_some(requested_pane.clone()),
+                            target_buffer.clone(),
+                            true,
+                            true,
+                            false,
+                            true,
+                            window,
+                            cx,
+                        );
+                        let target_pane = workspace.pane_for_item_id(editor.entity_id()).unwrap_or(requested_pane);
+                        (editor, target_pane)
+                    });
+                // `target_editor.nav_history` seems to be populated asynchronously when added to a pane.
+                let mut nav_history = target_pane.update(cx, |pane, _| pane.nav_history_for_item(&target_editor));
+                target_editor.update(cx, |target_editor, cx| {
+                    // When selecting a definition in a different buffer, disable the nav history
+                    // to avoid creating a history entry at the previous cursor location.
+                    pane.update(cx, |pane, _| pane.disable_history());
+
+                    let multibuffer = target_editor.buffer.read(cx);
+                    let Some(target_buffer) = multibuffer.as_singleton() else {
+                        return Navigated::No;
+                    };
+                    let target_ranges = target_ranges
+                        .into_iter()
+                        .filter_map(|r| {
+                            let start = multibuffer.buffer_point_to_anchor(&target_buffer, r.start, cx)?;
+                            let end = multibuffer.buffer_point_to_anchor(&target_buffer, r.end, cx)?;
+                            Some(start..end)
+                        })
+                        .collect::<Vec<_>>();
+                    if target_ranges.is_empty() {
+                        return Navigated::No;
+                    }
+
+                    target_editor.change_selections(
+                        SelectionEffects::scroll(Autoscroll::center()).nav_history(true).unfold(),
+                        window,
+                        cx,
+                        |s| s.select_anchor_ranges(target_ranges),
+                    );
+
+                    let nav_data = target_editor.navigation_data(target_editor.selections.newest_anchor().head(), cx);
+                    let target =
+                        Some(nav_history.navigation_entry(Some(Arc::new(nav_data) as Arc<dyn Any + Send + Sync>)));
+                    nav_history.push_tag(origin, target);
+                    pane.update(cx, |pane, _| pane.enable_history());
+                    Navigated::Yes
+                });
+            });
+        }
+        Navigated::Yes
+    }
+
+    pub(super) fn go_to_next_reference(&mut self, _: &GoToNextReference, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.go_to_reference_before_or_after_position(Direction::Next, 1, window, cx);
+        if let Some(task) = task {
+            task.detach();
+        }
+    }
+
+    pub(super) fn go_to_prev_reference(
+        &mut self,
+        _: &GoToPreviousReference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.go_to_reference_before_or_after_position(Direction::Prev, 1, window, cx);
+        if let Some(task) = task {
+            task.detach();
+        }
+    }
+
+    fn go_to_symbol_by_offset(&self, window: &Window, cx: &Context<Self>, offset: i8) -> Task<Result<(), Exception>> {
+        // We don't care about multi-buffer symbols
+        if !self.buffer.read(cx).is_singleton() {
+            return Task::ready(Ok(()));
+        }
+
+        let cursor = self.selections.newest_anchor().head();
+
+        cx.spawn_in(window, async move |editor, wcx| -> Result<(), Exception> {
+            let Ok(Some(buffer_id)) = editor.update(wcx, |ed, cx| {
+                let buffer = ed.buffer.read(cx).as_singleton()?;
+                Some(buffer.read(cx).buffer_id())
+            }) else {
+                return Ok(());
+            };
+
+            let task = editor.update(wcx, |ed, cx| ed.buffer_outline_items(buffer_id, cx))?;
+            let outline_items: Vec<OutlineItem<text::Anchor>> = task.await;
+
+            let multi_snapshot = editor.read_with(wcx, |editor, cx| editor.buffer.read(cx).snapshot(cx))?;
+            let cursor_offset = cursor.to_offset(&multi_snapshot);
+            let buffer_range = |range: &Range<_>| {
+                Some(multi_snapshot.buffer_anchor_range_to_anchor_range(range.clone())?.to_offset(&multi_snapshot))
+            };
+
+            wcx.update_window(wcx.window_handle(), |_, window, acx| {
+                let current_idx = outline_items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, item)| {
+                        // Find the closest outline item by distance between outline text and cursor location
+                        let source_range = buffer_range(&item.source_range_for_text)?;
+                        let distance_to_closest_endpoint = cmp::min(
+                            (source_range.start.0.cast_signed() - cursor_offset.0.cast_signed()).abs(),
+                            (source_range.end.0.cast_signed() - cursor_offset.0.cast_signed()).abs(),
+                        );
+
+                        let item_towards_offset = (source_range.start.0.cast_signed() - cursor_offset.0.cast_signed())
+                            .signum()
+                            == (offset as isize).signum();
+
+                        let source_range_contains_cursor = source_range.contains(&cursor_offset);
+
+                        // Jump towards the offset to the closest outline whose source range doesn't contain the cursor.
+                        (item_towards_offset && !source_range_contains_cursor)
+                            .then_some((distance_to_closest_endpoint, idx))
+                    })
+                    .min()
+                    .map(|(_, idx)| idx);
+
+                let Some(idx) = current_idx else {
+                    return;
+                };
+
+                let Some(range) = buffer_range(&outline_items[idx].source_range_for_text) else {
+                    return;
+                };
+                let selection = [range.start..range.start];
+
+                let result = editor.update(acx, |editor, ecx| {
+                    editor.change_selections(
+                        SelectionEffects::scroll(Autoscroll::newest()).unfold(),
+                        window,
+                        ecx,
+                        |s| s.select_ranges(selection),
+                    );
+                });
+                if let Err(error) = result {
+                    log::error!("{error:#}");
+                }
+            })?;
+
+            Ok(())
+        })
+    }
+
+    pub(super) fn go_to_next_symbol(&mut self, _: &GoToNextSymbol, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_symbol_by_offset(window, cx, 1).detach();
+    }
+
+    pub(super) fn go_to_previous_symbol(
+        &mut self,
+        _: &GoToPreviousSymbol,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to_symbol_by_offset(window, cx, -1).detach();
+    }
+
+    /// Opens a multibuffer with the given project locations in it.
+    pub(super) fn open_locations_in_multibuffer(
+        workspace: &mut Workspace,
+        locations: HashMap<Entity<Buffer>, Vec<Range<Point>>>,
+        title: String,
+        split: bool,
+        multibuffer_selection_mode: MultibufferSelectionMode,
+        mark_tests: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Option<(Entity<Editor>, Entity<Pane>)> {
+        if locations.is_empty() {
+            log::error!("bug: open_locations_in_multibuffer called with empty list of locations");
+            return None;
+        }
+
+        let capability = language::Capability::ReadWrite;
+        let mut ranges = <Vec<Range<Anchor>>>::new();
+
+        // a key to find existing multibuffer editors with the same set of locations
+        // to prevent us from opening more and more multibuffer tabs for searches and the like
+        let mut key = (title.clone(), vec![]);
+        let mut reference_files = Vec::new();
+        let excerpt_buffer = cx.new(|cx| {
+            let key = &mut key.1;
+            let mut multibuffer = MultiBuffer::new(capability);
+            let mut sorted_locations = locations.into_iter().collect::<Vec<_>>();
+            sorted_locations.sort_by_key(|(buffer, _)| buffer.read(cx).buffer_id());
+            for (buffer, mut ranges_for_buffer) in sorted_locations {
+                ranges_for_buffer.sort_by_key(|range| (range.start, Reverse(range.end)));
+                key.push((buffer.read(cx).buffer_id(), ranges_for_buffer.clone()));
+                let path_key = PathKey::for_buffer(&buffer, cx);
+                if mark_tests {
+                    reference_files.push(ReferenceFile::new(buffer.clone(), path_key.clone(), &ranges_for_buffer, cx));
+                }
+                multibuffer.set_excerpts_for_path(
+                    &path_key,
+                    buffer.clone(),
+                    ranges_for_buffer.clone(),
+                    EXCERPT_CONTEXT_LINES,
+                    cx,
+                );
+                let snapshot = multibuffer.snapshot(cx);
+                let buffer_snapshot = buffer.read(cx).snapshot();
+                ranges.extend(ranges_for_buffer.into_iter().filter_map(|range| {
+                    let text_range = buffer_snapshot.anchor_range_inside(range);
+                    let start = snapshot.anchor_in_buffer(text_range.start)?;
+                    let end = snapshot.anchor_in_buffer(text_range.end)?;
+                    Some(start..end)
+                }));
+            }
+
+            let final_snapshot = multibuffer.snapshot(cx);
+            ranges.sort_by(|a, b| a.start.cmp(&b.start, &final_snapshot));
+
+            multibuffer.with_title(title.clone())
+        });
+        let existing = workspace.active_pane().update(cx, |pane, cx| {
+            pane.items().filter_map(|item| item.downcast::<Editor>()).find(|editor| {
+                editor
+                    .read(cx)
+                    .lookup_key
+                    .as_ref()
+                    .and_then(|it| it.downcast_ref::<(String, Vec<(BufferId, Vec<Range<Point>>)>)>())
+                    .is_some_and(|it| *it == key)
+            })
+        });
+        let was_existing = existing.is_some();
+        let editor = existing.unwrap_or_else(|| {
+            cx.new(|cx| {
+                let mut editor = Editor::full(excerpt_buffer, Some(workspace.project().clone()), window, cx);
+                editor.lookup_key = Some(Box::new(key));
+                if mark_tests {
+                    editor.reference_results = Some(ReferenceResults::new(reference_files, title));
+                }
+                editor
+            })
+        });
+        editor.update(cx, |editor, cx| match multibuffer_selection_mode {
+            MultibufferSelectionMode::First => {
+                if let Some(first_range) = ranges.first() {
+                    editor.change_selections(SelectionEffects::no_scroll().unfold(), window, cx, |selections| {
+                        selections.clear_disjoint();
+                        selections.select_anchor_ranges(iter::once(first_range.clone()));
+                    });
+                }
+                editor.highlight_background(
+                    HighlightKey::Editor,
+                    &ranges,
+                    |_, theme| theme.colors().editor_highlighted_line_background,
+                    cx,
+                );
+            }
+            MultibufferSelectionMode::All => {
+                editor.change_selections(SelectionEffects::no_scroll().unfold(), window, cx, |selections| {
+                    selections.clear_disjoint();
+                    selections.select_anchor_ranges(ranges);
+                });
+            }
+        });
+
+        let item = Box::new(editor.clone());
+
+        let pane = if split { workspace.adjacent_pane(window, cx) } else { workspace.active_pane().clone() };
+        let activate_pane = split;
+
+        pane.update(cx, |pane, cx| {
+            if was_existing {
+                pane.unpreview_item_if_preview(item.item_id());
+            }
+            pane.add_item(item, activate_pane, true, None, window, cx);
+        });
+
+        Some((editor, pane))
+    }
+
+    fn navigation_data(&self, cursor_anchor: Anchor, cx: &mut Context<Self>) -> NavigationData {
+        let display_snapshot = self.display_snapshot(cx);
+        let buffer = display_snapshot.buffer_snapshot();
+        let cursor_position = cursor_anchor.to_point(buffer);
+        let scroll_anchor = self.scroll_manager.native_anchor(&display_snapshot, cx);
+        let scroll_top_row = scroll_anchor.top_row(buffer);
+
+        NavigationData { cursor_anchor, cursor_position, scroll_anchor, scroll_top_row }
+    }
+
+    fn expand_excerpts_for_direction(&self, direction: ExpandExcerptDirection, cx: &mut Context<Self>) {
+        let selections = self.selections.disjoint_anchors_arc();
+
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let excerpt_anchors = selections
+            .iter()
+            .flat_map(|selection| {
+                snapshot.range_to_buffer_ranges_with_deleted_hunks(selection.range()).filter_map(
+                    |(buffer_snapshot, range, deleted_hunk_anchor)| {
+                        deleted_hunk_anchor
+                            .or_else(|| snapshot.anchor_in_excerpt(buffer_snapshot.anchor_after(range.start)))
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+
+        if self.delegate_expand_excerpts {
+            cx.emit(EditorEvent::ExpandExcerptsRequested { excerpt_anchors, lines: EXPAND_EXCERPT_LINES, direction });
+            return;
+        }
+
+        self.buffer
+            .update(cx, |buffer, cx| buffer.expand_excerpts(excerpt_anchors, EXPAND_EXCERPT_LINES, direction, cx));
+    }
+
+    /// `None` on a deleted diff line: its text isn't in the buffer, where that position is the next line.
+    pub(crate) fn semantics_position<T: ToOffset + Copy>(
+        &self,
+        position: T,
+        cx: &App,
+    ) -> Option<(Entity<Buffer>, text::Anchor)> {
+        let multi_buffer = self.buffer.read(cx);
+        if multi_buffer.read(cx).anchor_before(position).diff_base_anchor().is_some() {
+            return None;
+        }
+        multi_buffer.text_anchor_for_position(position, cx)
+    }
+
+    /// Where a definition query looks: the newest selection's head, or for a forward selection
+    /// its last selected character, since the head sits just past the selected symbol.
+    fn definition_query_offset(&self, cx: &mut Context<Self>) -> MultiBufferOffset {
+        let snapshot = self.display_snapshot(cx);
+        let selection = self.selections.newest::<MultiBufferOffset>(&snapshot);
+        let last_selected = || snapshot.buffer_snapshot().reversed_chars_at(selection.head()).next();
+        selection_query_offset(&selection, last_selected)
+    }
+
+    fn go_to_definition_of_kind(
+        &self,
+        kind: GotoDefinitionKind,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Navigated, Exception>> {
+        let Some(provider) = self.semantics_provider.clone() else {
+            return Task::ready(Ok(Navigated::No));
+        };
+        let head = self.definition_query_offset(cx);
+        let Some((buffer, head)) = self.semantics_position(head, cx) else {
+            return Task::ready(Ok(Navigated::No));
+        };
+        let Some(definitions) = provider.definitions(&buffer, head, kind, cx) else {
+            return Task::ready(Ok(Navigated::No));
+        };
+
+        let nav_entry = self.navigation_entry(self.selections.newest_anchor().head(), cx);
+
+        cx.spawn_in(window, async move |editor, cx| {
+            let Some(definitions) = definitions.await? else {
+                return Ok(Navigated::No);
+            };
+            let navigated = editor
+                .update_in(cx, |editor, window, cx| {
+                    editor.navigate_to_hover_links(
+                        Some(kind),
+                        definitions
+                            .into_iter()
+                            .filter(|location| hover_links::exclude_link_to_position(&buffer, &head, location, cx))
+                            .map(HoverLink::Text)
+                            .collect::<Vec<_>>(),
+                        nav_entry,
+                        false,
+                        window,
+                        cx,
+                    )
+                })?
+                .await?;
+            Ok::<_, Exception>(navigated)
+        })
+    }
+
+    fn compute_target_location(
+        &self,
+        lsp_location: lsp_types::Location,
+        server_id: LanguageServerId,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Task<Result<Option<Location>, Exception>> {
+        let Some(project) = self.project.clone() else {
+            return Task::ready(Ok(None));
+        };
+
+        cx.spawn_in(window, async move |editor, cx| {
+            let location_task = editor.update(cx, |_, cx| {
+                project.update(cx, |project, cx| {
+                    project.open_local_buffer_via_lsp(lsp_location.uri.clone(), server_id, cx)
+                })
+            })?;
+            let location = Some({
+                let target_buffer_handle =
+                    location_task.await.map_err(|error| exception!(source = error, "open local buffer"))?;
+                let range = target_buffer_handle.read_with(cx, |target_buffer, _| {
+                    let range = language::range_from_lsp(lsp_location.range);
+                    let target_start = target_buffer.clip_point_utf16(range.start, Bias::Left);
+                    let target_end = target_buffer.clip_point_utf16(range.end, Bias::Left);
+                    target_buffer.anchor_after(target_start)..target_buffer.anchor_before(target_end)
+                });
+                Location { buffer: target_buffer_handle, range }
+            });
+            Ok(location)
+        })
+    }
+
+    fn go_to_singleton_buffer_range_impl(
+        &mut self,
+        range: Range<Point>,
+        record_nav_history: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let multibuffer = self.buffer().read(cx);
+        let Some(buffer) = multibuffer.as_singleton() else {
+            return;
+        };
+        let Some(start) = multibuffer.buffer_point_to_anchor(&buffer, range.start, cx) else {
+            return;
+        };
+        let Some(end) = multibuffer.buffer_point_to_anchor(&buffer, range.end, cx) else {
+            return;
+        };
+        self.change_selections(
+            SelectionEffects::scroll(Autoscroll::center()).nav_history(record_nav_history).unfold(),
+            window,
+            cx,
+            |s| s.select_anchor_ranges([start..end]),
+        );
+    }
+
+    fn go_to_document_highlight_before_or_after_position(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) {
+        let snapshot = self.snapshot(cx);
+        let buffer = &snapshot.buffer_snapshot();
+        let position = self.selections.newest::<Point>(&snapshot.display_snapshot).head();
+        let anchor_position = buffer.anchor_after(position);
+
+        // Get all document highlights (both read and write)
+        let mut all_highlights = Vec::new();
+
+        if let Some((_, read_highlights)) = self.background_highlights.get(&HighlightKey::DocumentHighlightRead) {
+            all_highlights.extend(read_highlights.iter());
+        }
+
+        if let Some((_, write_highlights)) = self.background_highlights.get(&HighlightKey::DocumentHighlightWrite) {
+            all_highlights.extend(write_highlights.iter());
+        }
+
+        if all_highlights.is_empty() {
+            return;
+        }
+
+        // Sort highlights by position
+        all_highlights.sort_by(|a, b| a.start.cmp(&b.start, buffer));
+
+        let target_highlight = match direction {
+            Direction::Next => {
+                // Find the first highlight after the current position
+                all_highlights.iter().find(|highlight| highlight.start.cmp(&anchor_position, buffer).is_gt())
+            }
+            Direction::Prev => {
+                // Find the last highlight before the current position
+                all_highlights.iter().rev().find(|highlight| highlight.end.cmp(&anchor_position, buffer).is_lt())
+            }
+        };
+
+        if let Some(highlight) = target_highlight {
+            let destination = highlight.start.to_point(buffer);
+            let autoscroll = Autoscroll::center();
+
+            self.unfold_ranges(&[destination..destination], false, false, cx);
+            self.change_selections(SelectionEffects::scroll(autoscroll), window, cx, |s| {
+                s.select_ranges([destination..destination]);
+            });
+        }
+    }
+}
+
+fn selection_query_offset(
+    selection: &Selection<MultiBufferOffset>,
+    last_selected: impl FnOnce() -> Option<char>,
+) -> MultiBufferOffset {
+    let head = selection.head();
+    if selection.is_empty() || selection.reversed {
+        return head;
+    }
+    match last_selected() {
+        Some(ch) => head - ch.len_utf8(),
+        None => head,
+    }
+}
+
+/// Sorts and merges overlapping ranges, returning how many excerpts they need.
+fn merge_location_ranges(ranges: &mut Vec<Range<Point>>) -> usize {
+    ranges.sort_unstable_by_key(|range| (range.start, Reverse(range.end)));
+    ranges.dedup();
+    // Sorted by (start, Reverse(end)), so overlapping ranges merge in one pass.
+    let mut i = 0;
+    while i + 1 < ranges.len() {
+        if ranges[i + 1].start <= ranges[i].end {
+            let merged_end = ranges[i].end.max(ranges[i + 1].end);
+            ranges[i].end = merged_end;
+            ranges.remove(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    let fits_in_one_excerpt =
+        ranges.windows(2).all(|pair| pair[1].start.row - pair[0].end.row <= 2 * EXCERPT_CONTEXT_LINES);
+    if fits_in_one_excerpt { 1 } else { ranges.len() }
+}
+
+fn was_active_before_open(editor: EntityId, active_before_open: &[EntityId]) -> bool {
+    active_before_open.contains(&editor)
+}
+
+/// A set of caret positions, registered when the editor was edited.
+pub(crate) struct ChangeList {
+    changes: Vec<ChangeLocation>,
+    /// Currently "selected" change.
+    position: Option<usize>,
+}
+
+impl ChangeList {
+    pub(crate) const fn new() -> Self {
+        Self { changes: Vec::new(), position: None }
+    }
+
+    /// Returns the caret positions of the next change in `direction`; at the end of the list it keeps
+    /// returning that change until the direction flips.
+    fn next_change(&mut self, count: usize, direction: Direction) -> Option<&[Anchor]> {
+        if self.changes.is_empty() {
+            return None;
+        }
+
+        let prev = self.position.unwrap_or(self.changes.len());
+        let next = if direction == Direction::Prev {
+            prev.saturating_sub(count)
+        } else {
+            (prev + count).min(self.changes.len() - 1)
+        };
+        self.position = Some(next);
+        self.changes.get(next).map(ChangeLocation::locations)
+    }
+
+    /// Adds a new change to the list, resetting the change list position.
+    pub(crate) fn push_to_change_list(&mut self, group: bool, new_positions: Vec<Anchor>) {
+        self.position.take();
+        if let Some(last) = self.changes.last_mut()
+            && group
+        {
+            last.current = Some(new_positions);
+        } else {
+            self.changes.push(ChangeLocation { original: new_positions, current: None });
+        }
+    }
+
+    pub(crate) fn last(&self) -> Option<&[Anchor]> {
+        self.changes.last().map(ChangeLocation::locations)
+    }
+}
+
+impl Default for ChangeList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// If select range has more than one line, we
+/// just point the cursor to range.start.
+const fn collapse_multiline_range(range: Range<Point>) -> Range<Point> {
+    if range.start.row == range.end.row { range } else { range.start..range.start }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::EntityId;
+    use multi_buffer::MultiBufferOffset;
+    use text::Selection;
+    use text::SelectionGoal;
+
+    use super::Point;
+    use super::merge_location_ranges;
+    use super::selection_query_offset;
+    use super::was_active_before_open;
+
+    fn selection(start: usize, end: usize, reversed: bool) -> Selection<MultiBufferOffset> {
+        Selection {
+            id: 0,
+            start: MultiBufferOffset(start),
+            end: MultiBufferOffset(end),
+            reversed,
+            goal: SelectionGoal::None,
+        }
+    }
+
+    #[test]
+    fn was_active_before_open_only_for_the_active_editor() {
+        let active = [EntityId::from(1), EntityId::from(2)];
+        assert!(was_active_before_open(EntityId::from(2), &active));
+        assert!(!was_active_before_open(EntityId::from(3), &active));
+        assert!(!was_active_before_open(EntityId::from(1), &[]));
+    }
+
+    #[test]
+    fn selection_query_offset_uses_the_last_selected_character() {
+        assert_eq!(selection_query_offset(&selection(3, 3, false), || Some('x')), MultiBufferOffset(3));
+        assert_eq!(selection_query_offset(&selection(3, 8, true), || Some('x')), MultiBufferOffset(3));
+        assert_eq!(selection_query_offset(&selection(3, 8, false), || Some('x')), MultiBufferOffset(7));
+        assert_eq!(selection_query_offset(&selection(3, 8, false), || Some('é')), MultiBufferOffset(6));
+    }
+
+    #[test]
+    fn merge_location_ranges_merges_overlaps_and_counts_excerpts() {
+        let range = |start: u32, end: u32| Point::new(start, 0)..Point::new(end, 0);
+
+        let mut ranges = vec![range(5, 8), range(1, 3), range(2, 4), range(1, 3)];
+        assert_eq!(merge_location_ranges(&mut ranges), 1);
+        assert_eq!(ranges, vec![range(1, 4), range(5, 8)]);
+
+        let mut ranges = vec![range(1, 2), range(1_000, 1_001)];
+        assert_eq!(merge_location_ranges(&mut ranges), 2);
+        assert_eq!(ranges, vec![range(1, 2), range(1_000, 1_001)]);
+
+        assert_eq!(merge_location_ranges(&mut Vec::new()), 1);
+    }
+}

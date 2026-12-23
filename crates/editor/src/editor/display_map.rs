@@ -1,0 +1,2158 @@
+//! Layers, bottom up: inlay -> fold -> tab -> wrap -> block; each maps edits from the layer below into its
+//! own coordinate space (see `inlay_map` for a single layer in depth).
+
+use std::any::TypeId;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::hash_map::Entry;
+use std::fmt;
+use std::fmt::Debug;
+use std::fmt::Formatter;
+use std::iter;
+use std::num::NonZeroU32;
+use std::ops;
+use std::ops::Add;
+use std::ops::Deref;
+use std::ops::DerefMut;
+use std::ops::Range;
+use std::ops::RangeInclusive;
+use std::ops::Sub;
+use std::slice;
+use std::sync::Arc;
+
+use block_map::BlockPointCursor;
+use block_map::BlockRow;
+use block_map::BlockSnapshot;
+use fold_map::FoldId;
+use fold_map::FoldPointCursor;
+use fold_map::FoldSnapshot;
+use gpui::AnyElement;
+use gpui::App;
+use gpui::Context;
+use gpui::Entity;
+use gpui::EntityId;
+use gpui::Font;
+use gpui::HighlightStyle;
+use gpui::Hsla;
+use gpui::LineLayout;
+use gpui::Pixels;
+use gpui::SharedString;
+use gpui::UnderlineStyle;
+use gpui::WeakEntity;
+use gpui::px;
+use indexmap::IndexSet;
+use inlay_map::BufferOffsetToInlayPointCursor;
+use inlay_map::InlaySnapshot;
+use invisibles::is_standalone_grapheme;
+use language::LanguageAwareStyling;
+use language::language_settings::AllLanguageSettings;
+use multi_buffer::Anchor;
+use multi_buffer::AnchorRangeExt as _;
+use multi_buffer::MultiBuffer;
+use multi_buffer::MultiBufferOffset;
+use multi_buffer::MultiBufferOffsetUtf16;
+use multi_buffer::MultiBufferPoint;
+use multi_buffer::MultiBufferRow;
+use multi_buffer::MultiBufferSnapshot;
+use multi_buffer::RowInfo;
+use multi_buffer::ToOffset;
+use multi_buffer::ToPoint as _;
+use project::InlayId;
+use project::lsp_store::LspFoldingRange;
+use rope::Point;
+use rustc_hash::FxBuildHasher;
+use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
+use serde::Deserialize;
+use smallvec::SmallVec;
+use sum_tree::Bias;
+use sum_tree::TreeMap;
+use tab_map::TabPointCursor;
+use tab_map::TabSnapshot;
+use text::BufferId;
+use text::LineIndent;
+use text::Patch;
+use text::Subscription as BufferSubscription;
+use theme::StatusColors;
+use unicode_segmentation::UnicodeSegmentation as _;
+use wrap_map::WrapMap;
+use wrap_map::WrapPatch;
+use wrap_map::WrapPointCursor;
+
+use crate::editor::EditorStyle;
+use crate::editor::RowExt as _;
+use crate::editor::TextLayoutDetails;
+
+mod block_map;
+mod companion;
+mod crease_map;
+mod custom_highlights;
+mod dimensions;
+mod fold_map;
+mod inlay_map;
+mod invisibles;
+mod tab_map;
+mod wrap_map;
+
+pub(crate) use block_map::Block;
+pub(crate) use block_map::BlockChunks as DisplayChunks;
+pub use block_map::BlockContext;
+pub use block_map::BlockId;
+pub(crate) use block_map::BlockMap;
+pub use block_map::BlockPlacement;
+pub(crate) use block_map::BlockPoint;
+pub use block_map::BlockProperties;
+pub use block_map::BlockStyle;
+pub(crate) use block_map::CompanionView;
+pub(crate) use block_map::CompanionViewMut;
+pub use block_map::CustomBlockId;
+pub use block_map::EditorMargins;
+pub use block_map::RenderBlock;
+pub(crate) use block_map::StickyHeaderExcerpt;
+pub(crate) use block_map::render_spacer_block;
+pub(crate) use crease_map::Crease;
+pub(crate) use crease_map::CreaseId;
+pub(crate) use crease_map::CreaseMap;
+pub(crate) use crease_map::CreaseSnapshot;
+pub(crate) use fold_map::Fold;
+pub(crate) use fold_map::FoldPlaceholder;
+pub(crate) use fold_map::FoldPoint;
+pub(crate) use inlay_map::Inlay;
+pub(crate) use inlay_map::InlayOffset;
+pub(crate) use inlay_map::InlayPoint;
+pub(crate) use invisibles::is_invisible;
+pub(crate) use invisibles::replacement;
+pub(crate) use tab_map::TabPoint;
+pub(crate) use wrap_map::WrapPoint;
+pub(crate) use wrap_map::WrapRow;
+pub use wrap_map::WrapSnapshot;
+
+pub(crate) use crate::editor::display_map::fold_map::FoldMap;
+pub(crate) use crate::editor::display_map::inlay_map::InlayMap;
+pub(crate) use crate::editor::display_map::tab_map::TabMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct NavigationOverlayKey(TypeId);
+
+/// Order determines highlight priority; lower means higher priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum HighlightKey {
+    SemanticToken(u32),
+    // below is sorted lexicographically, as there is no relevant ordering for these aside from coming after the above
+    BufferSearchHighlights,
+    DocumentHighlightRead,
+    DocumentHighlightWrite,
+    Editor,
+    HoverState,
+    HoveredLinkState,
+    InputComposition,
+    MatchingBracket,
+    PendingInput,
+    ProjectSearchView,
+    Rename,
+    SelectedTextHighlight,
+    SpellCheck,
+}
+
+pub trait ToDisplayPoint {
+    fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint;
+}
+
+type TextHighlights = Arc<FxHashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
+type SemanticTokensHighlights = Arc<FxHashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
+type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
+
+/// Whether two text highlight sets paint the same, comparing each key's
+/// highlights by identity first and by content when that differs.
+fn same_text_highlights(a: &TextHighlights, b: &TextHighlights) -> bool {
+    Arc::ptr_eq(a, b)
+        || (a.len() == b.len()
+            && a.iter().all(|(key, highlights)| {
+                b.get(key).is_some_and(|other| Arc::ptr_eq(highlights, other) || highlights == other)
+            }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InlayHighlight {
+    pub(crate) inlay: InlayId,
+    pub(crate) inlay_position: Anchor,
+    pub(crate) range: Range<usize>,
+}
+
+/// The display points around a pixel position: equal when the position is on text.
+#[derive(Debug, Copy, Clone)]
+pub(crate) struct PointForPosition {
+    pub(crate) previous_valid: DisplayPoint,
+    pub(crate) next_valid: DisplayPoint,
+    pub(crate) nearest_valid: DisplayPoint,
+    pub(crate) exact_unclipped: DisplayPoint,
+}
+
+impl PointForPosition {
+    pub(crate) fn as_valid(&self) -> Option<DisplayPoint> {
+        (self.previous_valid == self.exact_unclipped && self.next_valid == self.exact_unclipped)
+            .then_some(self.previous_valid)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CompanionExcerptPatch {
+    patch: Patch<MultiBufferPoint>,
+    edited_range: Range<MultiBufferPoint>,
+    source_excerpt_range: Range<MultiBufferPoint>,
+    target_excerpt_range: Range<MultiBufferPoint>,
+}
+
+pub struct DisplayMap {
+    entity_id: EntityId,
+    /// The buffer that we are displaying.
+    buffer: Entity<MultiBuffer>,
+    buffer_subscription: BufferSubscription<MultiBufferOffset>,
+    /// Decides where the [`Inlay`]s should be displayed.
+    inlay_map: InlayMap,
+    /// Decides where the fold indicators should be and tracks parts of a source file that are currently folded.
+    fold_map: FoldMap,
+    /// Keeps track of hard tabs in a buffer.
+    tab_map: TabMap,
+    /// Handles soft wrapping.
+    wrap_map: Entity<WrapMap>,
+    /// Tracks custom blocks such as diagnostics that should be displayed within buffer.
+    block_map: BlockMap,
+    /// Regions of text that should be highlighted.
+    text_highlights: TextHighlights,
+    /// Regions of inlays that should be highlighted.
+    inlay_highlights: InlayHighlights,
+    /// The semantic tokens from the language server.
+    pub(crate) semantic_token_highlights: SemanticTokensHighlights,
+    /// A container for explicitly foldable ranges, which supersede indentation based fold range suggestions.
+    crease_map: CreaseMap,
+    fold_placeholder: FoldPlaceholder,
+    clip_at_line_ends: bool,
+    pub(crate) diagnostics_max_severity: Option<lsp_types::DiagnosticSeverity>,
+    companion: Option<(WeakEntity<DisplayMap>, Entity<Companion>)>,
+    lsp_folding_crease_ids: FxHashMap<BufferId, Vec<CreaseId>>,
+}
+
+pub(crate) struct Companion {
+    rhs_display_map_id: EntityId,
+    rhs_custom_block_to_balancing_block: RefCell<FxHashMap<CustomBlockId, CustomBlockId>>,
+    lhs_custom_block_to_balancing_block: RefCell<FxHashMap<CustomBlockId, CustomBlockId>>,
+}
+
+impl Companion {
+    pub(crate) fn new(rhs_display_map_id: EntityId) -> Self {
+        Self {
+            rhs_display_map_id,
+            rhs_custom_block_to_balancing_block: RefCell::default(),
+            lhs_custom_block_to_balancing_block: RefCell::default(),
+        }
+    }
+
+    fn is_rhs(&self, display_map_id: EntityId) -> bool {
+        self.rhs_display_map_id == display_map_id
+    }
+
+    fn custom_block_to_balancing_block(
+        &self,
+        display_map_id: EntityId,
+    ) -> &RefCell<FxHashMap<CustomBlockId, CustomBlockId>> {
+        if self.is_rhs(display_map_id) {
+            &self.rhs_custom_block_to_balancing_block
+        } else {
+            &self.lhs_custom_block_to_balancing_block
+        }
+    }
+
+    fn convert_rows_to_companion(
+        &self,
+        display_map_id: EntityId,
+        companion_snapshot: &MultiBufferSnapshot,
+        our_snapshot: &MultiBufferSnapshot,
+        bounds: Range<MultiBufferPoint>,
+    ) -> Vec<CompanionExcerptPatch> {
+        if self.is_rhs(display_map_id) {
+            companion::patches_for_rhs_range(companion_snapshot, our_snapshot, bounds)
+        } else {
+            companion::patches_for_lhs_range(companion_snapshot, our_snapshot, bounds)
+        }
+    }
+
+    fn convert_point_from_companion(
+        &self,
+        display_map_id: EntityId,
+        our_snapshot: &MultiBufferSnapshot,
+        companion_snapshot: &MultiBufferSnapshot,
+        point: MultiBufferPoint,
+    ) -> Range<MultiBufferPoint> {
+        let patches = if self.is_rhs(display_map_id) {
+            companion::patches_for_lhs_range(our_snapshot, companion_snapshot, point..point)
+        } else {
+            companion::patches_for_rhs_range(our_snapshot, companion_snapshot, point..point)
+        };
+
+        let Some(excerpt) = patches.into_iter().next() else {
+            return Point::zero()..our_snapshot.max_point();
+        };
+        excerpt.patch.edit_for_old_position(point).new
+    }
+
+    fn convert_point_to_companion(
+        &self,
+        display_map_id: EntityId,
+        our_snapshot: &MultiBufferSnapshot,
+        companion_snapshot: &MultiBufferSnapshot,
+        point: MultiBufferPoint,
+    ) -> Range<MultiBufferPoint> {
+        let patches = if self.is_rhs(display_map_id) {
+            companion::patches_for_rhs_range(companion_snapshot, our_snapshot, point..point)
+        } else {
+            companion::patches_for_lhs_range(companion_snapshot, our_snapshot, point..point)
+        };
+
+        let Some(excerpt) = patches.into_iter().next() else {
+            return Point::zero()..companion_snapshot.max_point();
+        };
+        excerpt.patch.edit_for_old_position(point).new
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct HighlightStyleInterner {
+    styles: IndexSet<HighlightStyle, FxBuildHasher>,
+}
+
+impl HighlightStyleInterner {
+    pub(crate) fn intern(&mut self, style: HighlightStyle) -> HighlightStyleId {
+        HighlightStyleId(self.styles.insert_full(style).0 as u32)
+    }
+}
+
+impl ops::Index<HighlightStyleId> for HighlightStyleInterner {
+    type Output = HighlightStyle;
+
+    fn index(&self, index: HighlightStyleId) -> &Self::Output {
+        &self.styles[index.0 as usize]
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct HighlightStyleId(u32);
+
+/// A `SemanticToken`, but positioned to an offset in a buffer, and stylized.
+#[derive(Debug, Clone)]
+pub struct SemanticTokenHighlight {
+    pub(crate) range: Range<Anchor>,
+    pub(crate) style: HighlightStyleId,
+    pub(crate) precedence: u32,
+}
+
+impl DisplayMap {
+    pub(crate) fn new(
+        buffer: Entity<MultiBuffer>,
+        font: Font,
+        font_size: Pixels,
+        wrap_width: Option<Pixels>,
+        buffer_header_height: u32,
+        excerpt_header_height: u32,
+        fold_placeholder: FoldPlaceholder,
+        diagnostics_max_severity: Option<lsp_types::DiagnosticSeverity>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tab_size = Self::tab_size(&buffer, cx);
+        // Snapshot before subscribing: snapshot() may sync and publish edits the InlayMap has already applied.
+        let buffer_snapshot = buffer.read(cx).snapshot(cx);
+        let buffer_subscription = buffer.update(cx, |buffer, _| buffer.subscribe());
+        let crease_map = CreaseMap::new(&buffer_snapshot);
+        let (inlay_map, snapshot) = InlayMap::new(buffer_snapshot);
+        let (fold_map, snapshot) = FoldMap::new(snapshot);
+        let (tab_map, snapshot) = TabMap::new(snapshot, tab_size);
+        let (wrap_map, snapshot) = WrapMap::new(snapshot, font, font_size, wrap_width, cx);
+        let block_map = BlockMap::new(&snapshot, buffer_header_height, excerpt_header_height);
+
+        cx.observe(&wrap_map, |_, _, cx| cx.notify()).detach();
+
+        DisplayMap {
+            entity_id: cx.entity_id(),
+            buffer,
+            buffer_subscription,
+            fold_map,
+            inlay_map,
+            tab_map,
+            wrap_map,
+            block_map,
+            crease_map,
+            fold_placeholder,
+            diagnostics_max_severity,
+            text_highlights: Arc::default(),
+            inlay_highlights: TreeMap::default(),
+            semantic_token_highlights: Arc::default(),
+            clip_at_line_ends: false,
+            companion: None,
+            lsp_folding_crease_ids: FxHashMap::default(),
+        }
+    }
+
+    pub(crate) fn set_companion(
+        &mut self,
+        companion: Option<(Entity<DisplayMap>, Entity<Companion>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        // Reverting to no companion, recompute the block map to clear spacers
+        // and balancing blocks.
+        let Some((companion_display_map, companion)) = companion else {
+            let Some((_, companion)) = self.companion.take() else {
+                return;
+            };
+            assert_eq!(self.entity_id, companion.read(cx).rhs_display_map_id);
+            let (snapshot, _edits) = self.sync_through_wrap(cx);
+            let edits = Patch::new(vec![text::Edit {
+                old: WrapRow(0)..self.block_map.wrap_snapshot.borrow().max_point().row() + WrapRow(1),
+                new: WrapRow(0)..snapshot.max_point().row() + WrapRow(1),
+            }]);
+            self.block_map.deferred_edits.set(edits);
+            self.block_map.retain_blocks_raw(&mut |block| {
+                !companion.read(cx).lhs_custom_block_to_balancing_block.borrow().values().any(|id| *id == block.id)
+            });
+            return;
+        };
+        assert_eq!(self.entity_id, companion.read(cx).rhs_display_map_id);
+
+        // Note, throwing away the wrap edits because we defer spacer computation to the first render.
+        let snapshot = {
+            let edits = self.buffer_subscription.consume();
+            let snapshot = self.buffer.read(cx).snapshot(cx);
+            let tab_size = Self::tab_size(&self.buffer, cx);
+            let (snapshot, edits) = self.inlay_map.sync(snapshot, edits.into_inner());
+            let (mut writer, snapshot, edits) = self.fold_map.write(snapshot, edits);
+            let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+            let (_snapshot, _edits) = self.wrap_map.update(cx, |wrap_map, cx| wrap_map.sync(snapshot, edits, cx));
+
+            let (snapshot, edits) = writer.unfold_intersecting([Anchor::Min..Anchor::Max], true);
+            let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+            let (snapshot, _edits) = self.wrap_map.update(cx, |wrap_map, cx| wrap_map.sync(snapshot, edits, cx));
+
+            self.block_map.retain_blocks_raw(&mut |block| !matches!(block.placement, BlockPlacement::Replace(_)));
+            snapshot
+        };
+
+        let (companion_wrap_snapshot, _companion_wrap_edits) =
+            companion_display_map.update(cx, |dm, cx| dm.sync_through_wrap(cx));
+
+        let edits = Patch::new(vec![text::Edit {
+            old: WrapRow(0)..self.block_map.wrap_snapshot.borrow().max_point().row() + WrapRow(1),
+            new: WrapRow(0)..snapshot.max_point().row() + WrapRow(1),
+        }]);
+        self.block_map.deferred_edits.set(edits);
+
+        let all_blocks: Vec<_> = self.block_map.blocks_raw().map(Clone::clone).collect();
+
+        companion_display_map.update(cx, |companion_display_map, cx| {
+            // The block map doesn't drop buffers from `folded_buffers` when they leave the multibuffer, so unfold
+            // RHS buffers whose companion mapping is missing.
+            let rhs_snapshot = self.buffer.read(cx).snapshot(cx);
+            let mut buffers_to_unfold = Vec::new();
+            for my_buffer in self.folded_buffers() {
+                let their_buffer = rhs_snapshot.diff_for_buffer_id(*my_buffer).map(|diff| diff.base_text().buffer_id());
+
+                let Some(their_buffer) = their_buffer else {
+                    buffers_to_unfold.push(*my_buffer);
+                    continue;
+                };
+
+                companion_display_map.block_map.folded_buffers.insert(their_buffer);
+            }
+            for buffer_id in buffers_to_unfold {
+                self.block_map.folded_buffers.remove(&buffer_id);
+            }
+
+            for block in all_blocks {
+                let Some(their_block) = block_map::balancing_block(
+                    &block.properties(),
+                    snapshot.buffer(),
+                    companion_wrap_snapshot.buffer(),
+                    self.entity_id,
+                    companion.read(cx),
+                ) else {
+                    continue;
+                };
+                let their_id =
+                    companion_display_map.block_map.insert_block_raw(&their_block, companion_wrap_snapshot.buffer());
+                companion.update(cx, |companion, _cx| {
+                    companion.custom_block_to_balancing_block(self.entity_id).borrow_mut().insert(block.id, their_id);
+                });
+            }
+            let companion_edits = Patch::new(vec![text::Edit {
+                old: WrapRow(0)..companion_display_map.block_map.wrap_snapshot.borrow().max_point().row() + WrapRow(1),
+                new: WrapRow(0)..companion_wrap_snapshot.max_point().row() + WrapRow(1),
+            }]);
+            companion_display_map.block_map.deferred_edits.set(companion_edits);
+            companion_display_map.companion = Some((this, companion.clone()));
+        });
+
+        self.companion = Some((companion_display_map.downgrade(), companion));
+    }
+
+    pub(crate) fn companion(&self) -> Option<&Entity<Companion>> {
+        self.companion.as_ref().map(|(_, c)| c)
+    }
+
+    fn sync_through_wrap(&mut self, cx: &mut App) -> (WrapSnapshot, WrapPatch) {
+        let tab_size = Self::tab_size(&self.buffer, cx);
+        let buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+        let edits = self.buffer_subscription.consume().into_inner();
+
+        let (snapshot, edits) = self.inlay_map.sync(buffer_snapshot, edits);
+        let (snapshot, edits) = self.fold_map.read(snapshot, edits);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx))
+    }
+
+    fn with_synced_companion_mut<R>(
+        display_map_id: EntityId,
+        companion: Option<&(WeakEntity<DisplayMap>, Entity<Companion>)>,
+        cx: &mut App,
+        callback: impl FnOnce(Option<CompanionViewMut<'_>>, &mut App) -> R,
+    ) -> R {
+        let Some((companion_display_map, companion)) = companion else {
+            return callback(None, cx);
+        };
+        let Some(companion_display_map) = companion_display_map.upgrade() else {
+            return callback(None, cx);
+        };
+        companion_display_map.update(cx, |companion_display_map, cx| {
+            let (companion_wrap_snapshot, companion_wrap_edits) = companion_display_map.sync_through_wrap(cx);
+            companion_display_map.buffer.update(cx, |companion_multibuffer, cx| {
+                companion.update(cx, |companion, cx| {
+                    let companion_view = CompanionViewMut::new(
+                        display_map_id,
+                        companion_display_map.entity_id,
+                        &companion_wrap_snapshot,
+                        &companion_wrap_edits,
+                        companion_multibuffer,
+                        companion,
+                        &mut companion_display_map.block_map,
+                    );
+                    callback(Some(companion_view), cx)
+                })
+            })
+        })
+    }
+
+    pub(crate) fn snapshot(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
+        let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
+        let companion_wrap_data = self
+            .companion
+            .as_ref()
+            .and_then(|(companion_dm, _)| companion_dm.update(cx, |dm, cx| dm.sync_through_wrap(cx)).ok());
+        let companion_ref = self.companion.as_ref().map(|(_, c)| c.read(cx));
+        let companion_view = companion_wrap_data
+            .as_ref()
+            .zip(companion_ref)
+            .map(|((snapshot, edits), companion)| CompanionView::new(self.entity_id, snapshot, edits, companion));
+
+        let block_snapshot = self.block_map.read(self_wrap_snapshot.clone(), self_wrap_edits.clone(), companion_view);
+
+        if let Some((companion_dm, _)) = &self.companion {
+            _ = companion_dm.update(cx, |dm, cx| {
+                if let Some((companion_snapshot, companion_edits)) = companion_wrap_data {
+                    let their_companion_ref = dm.companion.as_ref().map(|(_, c)| c.read(cx));
+                    dm.block_map.read(
+                        companion_snapshot,
+                        companion_edits,
+                        their_companion_ref
+                            .map(|c| CompanionView::new(dm.entity_id, &self_wrap_snapshot, &self_wrap_edits, c)),
+                    );
+                }
+            });
+        }
+
+        let companion_display_snapshot = self
+            .companion
+            .as_ref()
+            .and_then(|(companion_dm, _)| companion_dm.update(cx, |dm, cx| Arc::new(dm.snapshot_simple(cx))).ok());
+
+        DisplaySnapshot {
+            display_map_id: self.entity_id,
+            companion_display_snapshot,
+            block_snapshot,
+            diagnostics_max_severity: self.diagnostics_max_severity,
+            crease_snapshot: self.crease_map.snapshot(),
+            text_highlights: Arc::clone(&self.text_highlights),
+            inlay_highlights: self.inlay_highlights.clone(),
+            semantic_token_highlights: Arc::clone(&self.semantic_token_highlights),
+            clip_at_line_ends: self.clip_at_line_ends,
+            use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
+            fold_placeholder: self.fold_placeholder.clone(),
+        }
+    }
+
+    fn snapshot_simple(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
+        let (wrap_snapshot, wrap_edits) = self.sync_through_wrap(cx);
+
+        let block_snapshot = self.block_map.read(wrap_snapshot, wrap_edits, None);
+
+        DisplaySnapshot {
+            display_map_id: self.entity_id,
+            companion_display_snapshot: None,
+            block_snapshot,
+            diagnostics_max_severity: self.diagnostics_max_severity,
+            crease_snapshot: self.crease_map.snapshot(),
+            text_highlights: Arc::clone(&self.text_highlights),
+            inlay_highlights: self.inlay_highlights.clone(),
+            semantic_token_highlights: Arc::clone(&self.semantic_token_highlights),
+            clip_at_line_ends: self.clip_at_line_ends,
+            use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
+            fold_placeholder: self.fold_placeholder.clone(),
+        }
+    }
+
+    /// Creates folds for the given creases.
+    pub(crate) fn fold<T: Clone + ToOffset>(&mut self, creases: Vec<Crease<T>>, cx: &mut Context<Self>) {
+        if self.companion().is_some() {
+            return;
+        }
+
+        let buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+        let edits = self.buffer_subscription.consume().into_inner();
+        let tab_size = Self::tab_size(&self.buffer, cx);
+
+        let (snapshot, edits) = self.inlay_map.sync(buffer_snapshot, edits);
+        let (mut fold_map, snapshot, edits) = self.fold_map.write(snapshot, edits);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (snapshot, edits) = self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        self.block_map.read(snapshot, edits, None);
+
+        let (snapshot, edits) = fold_map.fold(creases.into_iter().map(|crease| (crease.range, crease.placeholder)));
+
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (snapshot, edits) = self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        self.block_map.write(snapshot, &edits, None);
+    }
+
+    /// Removes any folds with the given ranges.
+    pub(crate) fn remove_folds_with_type<T: ToOffset>(
+        &mut self,
+        ranges: impl IntoIterator<Item = Range<T>>,
+        type_id: TypeId,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let edits = self.buffer_subscription.consume().into_inner();
+        let tab_size = Self::tab_size(&self.buffer, cx);
+
+        let (snapshot, edits) = self.inlay_map.sync(snapshot, edits);
+        let (mut fold_map, snapshot, edits) = self.fold_map.write(snapshot, edits);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (snapshot, edits) = self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        self.block_map.read(snapshot, edits, None);
+
+        let (snapshot, edits) = fold_map.remove_folds(ranges, type_id);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (self_new_wrap_snapshot, self_new_wrap_edits) =
+            self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+
+        self.block_map.write(self_new_wrap_snapshot, &self_new_wrap_edits, None);
+    }
+
+    /// Removes any folds whose ranges intersect any of the given ranges.
+    pub(crate) fn unfold_intersecting<T: ToOffset>(
+        &mut self,
+        ranges: impl IntoIterator<Item = Range<T>>,
+        inclusive: bool,
+        cx: &mut Context<Self>,
+    ) -> WrapSnapshot {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let offset_ranges = ranges
+            .into_iter()
+            .map(|range| range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot))
+            .collect::<Vec<_>>();
+        let edits = self.buffer_subscription.consume().into_inner();
+        let tab_size = Self::tab_size(&self.buffer, cx);
+
+        let (snapshot, edits) = self.inlay_map.sync(snapshot, edits);
+        let (mut fold_map, snapshot, edits) = self.fold_map.write(snapshot, edits);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (snapshot, edits) = self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        self.block_map.read(snapshot, edits, None);
+
+        let (snapshot, edits) = fold_map.unfold_intersecting(offset_ranges.iter().cloned(), inclusive);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (self_new_wrap_snapshot, self_new_wrap_edits) =
+            self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+
+        self.block_map
+            .write(self_new_wrap_snapshot.clone(), &self_new_wrap_edits, None)
+            .remove_intersecting_replace_blocks(offset_ranges, inclusive);
+
+        self_new_wrap_snapshot
+    }
+
+    pub(crate) fn fold_buffers(&mut self, buffer_ids: impl IntoIterator<Item = BufferId>, cx: &mut App) {
+        let buffer_ids: Vec<_> = buffer_ids.into_iter().collect();
+
+        let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
+
+        Self::with_synced_companion_mut(self.entity_id, self.companion.as_ref(), cx, |companion_view, cx| {
+            self.block_map.write(self_wrap_snapshot.clone(), &self_wrap_edits, companion_view).fold_buffers(
+                buffer_ids.iter().copied(),
+                self.buffer.read(cx),
+                cx,
+            );
+        });
+    }
+
+    pub(crate) fn unfold_buffers(&mut self, buffer_ids: impl IntoIterator<Item = BufferId>, cx: &mut Context<Self>) {
+        let buffer_ids: Vec<_> = buffer_ids.into_iter().collect();
+
+        let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
+
+        Self::with_synced_companion_mut(self.entity_id, self.companion.as_ref(), cx, |companion_view, cx| {
+            self.block_map.write(self_wrap_snapshot.clone(), &self_wrap_edits, companion_view).unfold_buffers(
+                buffer_ids.iter().copied(),
+                self.buffer.read(cx),
+                cx,
+            );
+        });
+    }
+
+    pub(crate) fn is_buffer_folded(&self, buffer_id: BufferId) -> bool {
+        self.block_map.folded_buffers.contains(&buffer_id)
+    }
+
+    pub(crate) const fn folded_buffers(&self) -> &FxHashSet<BufferId> {
+        &self.block_map.folded_buffers
+    }
+
+    pub(super) fn set_lsp_folding_ranges(
+        &mut self,
+        buffer_id: BufferId,
+        ranges: Vec<LspFoldingRange>,
+        cx: &Context<Self>,
+    ) {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+
+        let old_ids = self.lsp_folding_crease_ids.remove(&buffer_id).unwrap_or_default();
+        self.crease_map.remove(old_ids, &snapshot);
+
+        if ranges.is_empty() {
+            return;
+        }
+
+        let base_placeholder = self.fold_placeholder.clone();
+        let creases = ranges.into_iter().filter_map(|folding_range| {
+            let mb_range = snapshot.buffer_anchor_range_to_anchor_range(folding_range.range.clone())?;
+            let placeholder = if let Some(collapsed_text) = folding_range.collapsed_text {
+                FoldPlaceholder {
+                    render: Arc::new({
+                        let collapsed_text = collapsed_text.clone();
+                        move |fold_id, _fold_range, _: &mut App| {
+                            use gpui::Element as _;
+                            use gpui::ParentElement as _;
+                            FoldPlaceholder::fold_element(fold_id).child(collapsed_text.clone()).into_any()
+                        }
+                    }),
+                    constrain_width: false,
+                    merge_adjacent: base_placeholder.merge_adjacent,
+                    type_tag: base_placeholder.type_tag,
+                    collapsed_text: Some(collapsed_text),
+                }
+            } else {
+                base_placeholder.clone()
+            };
+            Some(Crease::simple(mb_range, placeholder))
+        });
+
+        let new_ids = self.crease_map.insert(creases, &snapshot);
+        if !new_ids.is_empty() {
+            self.lsp_folding_crease_ids.insert(buffer_id, new_ids);
+        }
+    }
+
+    /// Removes all LSP folding-range creases for a single buffer.
+    pub(super) fn clear_lsp_folding_ranges(&mut self, buffer_id: BufferId, cx: &Context<Self>) {
+        if let Some(old_ids) = self.lsp_folding_crease_ids.remove(&buffer_id) {
+            let snapshot = self.buffer.read(cx).snapshot(cx);
+            self.crease_map.remove(old_ids, &snapshot);
+        }
+    }
+
+    pub fn insert_blocks(
+        &mut self,
+        blocks: impl IntoIterator<Item = BlockProperties<Anchor>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<CustomBlockId> {
+        let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
+        Self::with_synced_companion_mut(self.entity_id, self.companion.as_ref(), cx, |companion_view, _cx| {
+            self.block_map.write(self_wrap_snapshot.clone(), &self_wrap_edits, companion_view).insert(blocks)
+        })
+    }
+
+    pub(crate) fn resize_blocks(&mut self, heights: FxHashMap<CustomBlockId, u32>, cx: &mut Context<Self>) {
+        let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
+
+        Self::with_synced_companion_mut(self.entity_id, self.companion.as_ref(), cx, |companion_view, _cx| {
+            self.block_map.write(self_wrap_snapshot.clone(), &self_wrap_edits, companion_view).resize(heights);
+        });
+    }
+
+    pub fn remove_blocks(&mut self, ids: &FxHashSet<CustomBlockId>, cx: &mut Context<Self>) {
+        let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
+
+        Self::with_synced_companion_mut(self.entity_id, self.companion.as_ref(), cx, |companion_view, _cx| {
+            self.block_map.write(self_wrap_snapshot.clone(), &self_wrap_edits, companion_view).remove(ids);
+        });
+    }
+
+    pub(crate) fn highlight_text(
+        &mut self,
+        key: HighlightKey,
+        mut ranges: Vec<Range<Anchor>>,
+        style: HighlightStyle,
+        merge: bool,
+        cx: &App,
+    ) {
+        let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+        match Arc::make_mut(&mut self.text_highlights).entry(key) {
+            Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
+                Some((_, previous_ranges)) if merge => {
+                    previous_ranges.extend(ranges);
+                    previous_ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
+                }
+                Some((previous_style, previous_ranges)) => {
+                    *previous_style = style;
+                    *previous_ranges = ranges;
+                    previous_ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
+                }
+                None if merge => {
+                    ranges.extend(slot.get().1.iter().cloned());
+                    ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
+                    slot.insert(Arc::new((style, ranges)));
+                }
+                None => {
+                    ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
+                    slot.insert(Arc::new((style, ranges)));
+                }
+            },
+            Entry::Vacant(slot) => {
+                ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
+                slot.insert(Arc::new((style, ranges)));
+            }
+        }
+    }
+
+    pub(crate) fn highlight_inlays(
+        &mut self,
+        key: HighlightKey,
+        highlights: Vec<InlayHighlight>,
+        style: HighlightStyle,
+    ) {
+        for highlight in highlights {
+            let update = self
+                .inlay_highlights
+                .update(&key, |highlights| highlights.insert(highlight.inlay, (style, highlight.clone())));
+            if update.is_none() {
+                self.inlay_highlights
+                    .insert(key, TreeMap::from_ordered_entries([(highlight.inlay, (style, highlight))]));
+            }
+        }
+    }
+
+    pub(crate) fn text_highlights(&self, key: HighlightKey) -> Option<(HighlightStyle, &[Range<Anchor>])> {
+        let highlights = self.text_highlights.get(&key)?;
+        Some((highlights.0, &highlights.1))
+    }
+
+    // lint: expect(unused_pub) read by the test/language_test preview tool
+    pub fn all_semantic_token_highlights(
+        &self,
+    ) -> impl Iterator<Item = (&BufferId, &(Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>))> {
+        self.semantic_token_highlights.iter()
+    }
+
+    pub(crate) fn clear_highlights(&mut self, key: HighlightKey) -> bool {
+        let mut cleared = Arc::make_mut(&mut self.text_highlights).remove(&key).is_some();
+        cleared |= self.inlay_highlights.remove(&key).is_some();
+        cleared
+    }
+
+    pub(crate) fn set_font(&self, font: Font, font_size: Pixels, cx: &mut Context<Self>) -> bool {
+        self.wrap_map.update(cx, |map, cx| map.set_font_with_size(font, font_size, cx))
+    }
+
+    pub(crate) fn set_wrap_width(&self, width: Option<Pixels>, cx: &mut Context<Self>) -> bool {
+        self.wrap_map.update(cx, |map, cx| map.set_wrap_width(width, cx))
+    }
+
+    pub(crate) fn update_fold_widths(
+        &mut self,
+        widths: impl IntoIterator<Item = (ChunkRendererId, Pixels)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let edits = self.buffer_subscription.consume().into_inner();
+        let tab_size = Self::tab_size(&self.buffer, cx);
+
+        let (snapshot, edits) = self.inlay_map.sync(snapshot, edits);
+        let (mut fold_map, snapshot, edits) = self.fold_map.write(snapshot, edits);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (snapshot, edits) = self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+        self.block_map.read(snapshot, edits, None);
+
+        let (snapshot, edits) = fold_map.update_fold_widths(widths);
+        let widths_changed = !edits.is_empty();
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (self_new_wrap_snapshot, self_new_wrap_edits) =
+            self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+
+        self.block_map.read(self_new_wrap_snapshot, self_new_wrap_edits, None);
+
+        widths_changed
+    }
+
+    pub(crate) fn current_inlays(&self) -> slice::Iter<'_, Inlay> {
+        self.inlay_map.current_inlays()
+    }
+
+    pub(crate) fn splice_inlays(&mut self, to_remove: &[InlayId], to_insert: Vec<Inlay>, cx: &mut Context<Self>) {
+        if to_remove.is_empty() && to_insert.is_empty() {
+            return;
+        }
+        let buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+        let edits = self.buffer_subscription.consume().into_inner();
+        let tab_size = Self::tab_size(&self.buffer, cx);
+
+        let companion_wrap_data = self
+            .companion
+            .as_ref()
+            .and_then(|(companion_dm, _)| companion_dm.update(cx, |dm, cx| dm.sync_through_wrap(cx)).ok());
+
+        let (snapshot, edits) = self.inlay_map.sync(buffer_snapshot, edits);
+        let (snapshot, edits) = self.fold_map.read(snapshot, edits);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (snapshot, edits) = self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+
+        {
+            let companion_ref = self.companion.as_ref().map(|(_, c)| c.read(cx));
+            let companion_view = companion_wrap_data
+                .as_ref()
+                .zip(companion_ref)
+                .map(|((snapshot, edits), companion)| CompanionView::new(self.entity_id, snapshot, edits, companion));
+            self.block_map.read(snapshot, edits, companion_view);
+        }
+
+        let (snapshot, edits) = self.inlay_map.splice(to_remove, to_insert);
+        let (snapshot, edits) = self.fold_map.read(snapshot, edits);
+        let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let (self_new_wrap_snapshot, self_new_wrap_edits) =
+            self.wrap_map.update(cx, |map, cx| map.sync(snapshot, edits, cx));
+
+        let (self_wrap_snapshot, self_wrap_edits) = (self_new_wrap_snapshot.clone(), self_new_wrap_edits.clone());
+
+        {
+            let companion_ref = self.companion.as_ref().map(|(_, c)| c.read(cx));
+            let companion_view = companion_wrap_data
+                .as_ref()
+                .zip(companion_ref)
+                .map(|((snapshot, edits), companion)| CompanionView::new(self.entity_id, snapshot, edits, companion));
+            self.block_map.read(self_new_wrap_snapshot, self_new_wrap_edits, companion_view);
+        }
+
+        if let Some((companion_dm, _)) = &self.companion {
+            _ = companion_dm.update(cx, |dm, cx| {
+                if let Some((companion_snapshot, companion_edits)) = companion_wrap_data {
+                    let their_companion_ref = dm.companion.as_ref().map(|(_, c)| c.read(cx));
+                    dm.block_map.read(
+                        companion_snapshot,
+                        companion_edits,
+                        their_companion_ref
+                            .map(|c| CompanionView::new(dm.entity_id, &self_wrap_snapshot, &self_wrap_edits, c)),
+                    );
+                }
+            });
+        }
+    }
+
+    fn tab_size(buffer: &Entity<MultiBuffer>, cx: &App) -> NonZeroU32 {
+        if let Some(buffer) = buffer.read(cx).as_singleton().map(|buffer| buffer.read(cx)) {
+            buffer.settings().tab_size
+        } else {
+            AllLanguageSettings::get_global(cx).fallback.tab_size
+        }
+    }
+
+    pub(crate) fn is_rewrapping(&self, cx: &App) -> bool {
+        self.wrap_map.read(cx).is_rewrapping()
+    }
+
+    pub(crate) fn invalidate_semantic_highlights(&mut self, buffer_id: BufferId) {
+        Arc::make_mut(&mut self.semantic_token_highlights).remove(&buffer_id);
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Highlights<'a> {
+    text_highlights: Option<&'a TextHighlights>,
+    inlay_highlights: Option<&'a InlayHighlights>,
+    semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+    styles: HighlightStyles,
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+struct HighlightStyles {
+    inlay_hint: Option<HighlightStyle>,
+}
+
+#[derive(Clone)]
+pub(crate) enum ChunkReplacement {
+    Renderer(ChunkRenderer),
+    Str(SharedString),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ChunkRendererId {
+    Fold(FoldId),
+    Inlay(InlayId),
+}
+
+/// A recipe for how the chunk should be presented.
+#[derive(Clone)]
+pub(crate) struct ChunkRenderer {
+    /// The id of the renderer associated with this chunk.
+    pub(crate) id: ChunkRendererId,
+    /// Creates a custom element to represent this chunk.
+    pub(crate) render: Arc<dyn Send + Sync + Fn(&mut ChunkRendererContext) -> AnyElement>,
+    /// If true, the element is constrained to the shaped width of the text.
+    pub(crate) constrain_width: bool,
+    /// `None` until laid out.
+    measured_width: Option<Pixels>,
+}
+
+pub(crate) struct ChunkRendererContext<'a> {
+    pub(crate) context: &'a mut App,
+}
+
+impl Debug for ChunkRenderer {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        f.debug_struct("ChunkRenderer").field("constrain_width", &self.constrain_width).finish()
+    }
+}
+
+impl Deref for ChunkRendererContext<'_> {
+    type Target = App;
+
+    fn deref(&self) -> &Self::Target {
+        self.context
+    }
+}
+
+impl DerefMut for ChunkRendererContext<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.context
+    }
+}
+
+pub(crate) struct HighlightedChunk<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) style: Option<HighlightStyle>,
+    pub(crate) diagnostic_underline_severity: Option<lsp_types::DiagnosticSeverity>,
+    pub(crate) is_tab: bool,
+    pub(crate) is_inlay: bool,
+    pub(crate) replacement: Option<ChunkReplacement>,
+}
+
+impl<'a> HighlightedChunk<'a> {
+    fn highlight_invisibles(self, editor_style: &'a EditorStyle) -> impl Iterator<Item = Self> + 'a {
+        let mut text = self.text;
+        let style = self.style;
+        let diagnostic_underline_severity = self.diagnostic_underline_severity;
+        let is_tab = self.is_tab;
+        let renderer = self.replacement;
+        let is_inlay = self.is_inlay;
+        iter::from_fn(move || {
+            if text.is_empty() {
+                return None;
+            }
+            for (offset, ch) in text.char_indices() {
+                if !is_invisible(ch) {
+                    continue;
+                }
+                let ch_end = offset + ch.len_utf8();
+                if !is_standalone_grapheme(text, offset, ch_end) {
+                    continue;
+                }
+                if offset > 0 {
+                    let (prefix, suffix) = text.split_at(offset);
+                    text = suffix;
+                    return Some(HighlightedChunk {
+                        text: prefix,
+                        style,
+                        diagnostic_underline_severity,
+                        is_tab,
+                        is_inlay,
+                        replacement: renderer.clone(),
+                    });
+                }
+                let (invisible_text, suffix) = text.split_at(ch_end);
+                text = suffix;
+                let invisible_highlight = HighlightStyle {
+                    background_color: Some(editor_style.status.hint_background),
+                    underline: Some(UnderlineStyle {
+                        color: Some(editor_style.status.hint),
+                        thickness: px(1.),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                };
+                let invisible_style =
+                    if let Some(style) = style { style.highlight(invisible_highlight) } else { invisible_highlight };
+                return Some(HighlightedChunk {
+                    text: invisible_text,
+                    style: Some(invisible_style),
+                    diagnostic_underline_severity: None,
+                    is_tab: false,
+                    is_inlay,
+                    replacement: match replacement(ch) {
+                        Some(replacement) => Some(ChunkReplacement::Str(SharedString::from(replacement))),
+                        None => renderer.clone(),
+                    },
+                });
+            }
+            let remainder = text;
+            text = "";
+            Some(HighlightedChunk {
+                text: remainder,
+                style,
+                diagnostic_underline_severity,
+                is_tab,
+                is_inlay,
+                replacement: renderer.clone(),
+            })
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct DisplaySnapshot {
+    pub(crate) display_map_id: EntityId,
+    companion_display_snapshot: Option<Arc<DisplaySnapshot>>,
+    pub(crate) crease_snapshot: CreaseSnapshot,
+    block_snapshot: BlockSnapshot,
+    text_highlights: TextHighlights,
+    inlay_highlights: InlayHighlights,
+    semantic_token_highlights: SemanticTokensHighlights,
+    clip_at_line_ends: bool,
+    diagnostics_max_severity: Option<lsp_types::DiagnosticSeverity>,
+    pub(crate) fold_placeholder: FoldPlaceholder,
+    /// When true, LSP folding ranges are used via the crease map and the
+    /// indent-based fallback in `crease_for_buffer_row` is skipped.
+    pub(crate) use_lsp_folding_ranges: bool,
+}
+
+impl DisplaySnapshot {
+    pub(crate) fn companion_snapshot(&self) -> Option<&DisplaySnapshot> {
+        self.companion_display_snapshot.as_deref()
+    }
+
+    pub(crate) fn inlay_hint_at(&self, point: DisplayPoint) -> Option<(&Inlay, usize)> {
+        if point.row() > self.max_point().row()
+            || self.is_block_line(point.row())
+            || point.column() >= self.line_len(point.row())
+        {
+            return None;
+        }
+        let wrap_row = self.block_snapshot.to_wrap_point(BlockPoint::new(BlockRow(point.row().0), 0), Bias::Left).row();
+        let wrap_indent = wrap_row
+            .0
+            .checked_sub(1)
+            .and_then(|previous_row| self.wrap_snapshot().soft_wrap_indent(WrapRow(previous_row)));
+        if wrap_indent.is_some_and(|indent| point.column() < indent) {
+            return None;
+        }
+        let fold_point = self.display_point_to_fold_point(point, Bias::Left);
+        if self.fold_snapshot().placeholder_range_at(fold_point).is_some() {
+            return None;
+        }
+        let inlay_offset = self.inlay_snapshot().to_offset(fold_point.to_inlay_point(self.fold_snapshot()));
+        if self.fold_snapshot().is_inlay_offset_folded(inlay_offset) {
+            return None;
+        }
+        self.inlay_snapshot().inlay_hint_at_offset(inlay_offset)
+    }
+
+    pub(crate) fn is_inlay_visible(&self, inlay_id: InlayId, position: Anchor) -> bool {
+        if !position.is_valid(self.buffer_snapshot()) {
+            return false;
+        }
+        let Some(rendered_range) = self.inlay_snapshot().inlay_offset_range(inlay_id, position) else {
+            return false;
+        };
+        let start = self.inlay_offset_to_display_point(rendered_range.start, Bias::Right);
+        let end = self.inlay_offset_to_display_point(rendered_range.end, Bias::Left);
+        (start.row().0..=end.row().0).any(|row| {
+            let row = DisplayRow(row);
+            if self.is_block_line(row) {
+                return false;
+            }
+            let point = if row == start.row() { start } else { DisplayPoint::new(row, 0) };
+            let offset = self.display_point_to_inlay_offset(point, Bias::Left);
+            rendered_range.contains(&offset) && !self.fold_snapshot().is_inlay_offset_folded(offset)
+        })
+    }
+
+    /// Every layer under the block map bumps the tab snapshot version on change. Highlights compare by
+    /// content since some (spell check) are re-set with identical ranges on every scroll.
+    pub(crate) fn same_chunks_as(&self, earlier: &DisplaySnapshot) -> bool {
+        let buffer = self.buffer_snapshot();
+        let earlier_buffer = earlier.buffer_snapshot();
+        self.display_map_id == earlier.display_map_id
+            && buffer.edit_count() == earlier_buffer.edit_count()
+            && buffer.non_text_state_update_count() == earlier_buffer.non_text_state_update_count()
+            && self.block_snapshot.same_layout(&earlier.block_snapshot)
+            && same_text_highlights(&self.text_highlights, &earlier.text_highlights)
+            && Arc::ptr_eq(&self.semantic_token_highlights, &earlier.semantic_token_highlights)
+            && (self.inlay_highlights.ptr_eq(&earlier.inlay_highlights)
+                || self.inlay_highlights == earlier.inlay_highlights)
+            && self.diagnostics_max_severity == earlier.diagnostics_max_severity
+    }
+
+    pub(crate) const fn diagnostics_visible(&self) -> bool {
+        self.diagnostics_max_severity.is_some()
+    }
+
+    pub(crate) fn diagnostic_underline_style(
+        &self,
+        severity: lsp_types::DiagnosticSeverity,
+        underline: bool,
+        is_unnecessary: bool,
+        editor_style: &EditorStyle,
+    ) -> Option<UnderlineStyle> {
+        (underline
+            && editor_style.show_underlines
+            && diagnostic_severity_is_visible(self.diagnostics_max_severity, severity)
+            && !(is_unnecessary && severity > lsp_types::DiagnosticSeverity::WARNING))
+            .then(|| UnderlineStyle {
+                color: Some(diagnostic_style(severity, &editor_style.status)),
+                thickness: 1.0.into(),
+                wavy: true,
+            })
+    }
+
+    const fn wrap_snapshot(&self) -> &WrapSnapshot {
+        &self.block_snapshot.wrap_snapshot
+    }
+    pub(crate) const fn tab_snapshot(&self) -> &TabSnapshot {
+        &self.block_snapshot.wrap_snapshot.tab_snapshot
+    }
+
+    pub(crate) const fn fold_snapshot(&self) -> &FoldSnapshot {
+        &self.block_snapshot.wrap_snapshot.tab_snapshot.fold_snapshot
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_collapsed_content(&self) -> bool {
+        self.fold_snapshot().has_folds() || self.block_snapshot.has_replacement_blocks()
+    }
+
+    const fn inlay_snapshot(&self) -> &InlaySnapshot {
+        &self.block_snapshot.wrap_snapshot.tab_snapshot.fold_snapshot.inlay_snapshot
+    }
+
+    pub const fn buffer_snapshot(&self) -> &MultiBufferSnapshot {
+        &self.block_snapshot.wrap_snapshot.tab_snapshot.fold_snapshot.inlay_snapshot.buffer
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.buffer_snapshot().len() == MultiBufferOffset(0)
+    }
+
+    pub(crate) fn row_infos(&self, start_row: DisplayRow) -> impl Iterator<Item = RowInfo> + '_ {
+        self.block_snapshot.row_infos(BlockRow(start_row.0))
+    }
+
+    pub(crate) fn widest_line_number(&self) -> u32 {
+        self.buffer_snapshot().widest_line_number()
+    }
+
+    pub(crate) fn prev_line_boundary(&self, mut point: MultiBufferPoint) -> (Point, DisplayPoint) {
+        loop {
+            let mut inlay_point = self.inlay_snapshot().to_inlay_point(point);
+            let mut fold_point = self.fold_snapshot().to_fold_point(inlay_point, Bias::Left);
+            fold_point.0.column = 0;
+            inlay_point = fold_point.to_inlay_point(self.fold_snapshot());
+            point = self.inlay_snapshot().to_buffer_point(inlay_point);
+
+            let mut display_point = self.point_to_display_point(point, Bias::Left);
+            *display_point.column_mut() = 0;
+            let next_point = self.display_point_to_point(display_point, Bias::Left);
+            if next_point == point {
+                return (point, display_point);
+            }
+            point = next_point;
+        }
+    }
+
+    pub(crate) fn next_line_boundary(&self, mut point: MultiBufferPoint) -> (MultiBufferPoint, DisplayPoint) {
+        let original_point = point;
+        loop {
+            let mut inlay_point = self.inlay_snapshot().to_inlay_point(point);
+            let mut fold_point = self.fold_snapshot().to_fold_point(inlay_point, Bias::Right);
+            fold_point.0.column = self.fold_snapshot().line_len(fold_point.row());
+            inlay_point = fold_point.to_inlay_point(self.fold_snapshot());
+            point = self.inlay_snapshot().to_buffer_point(inlay_point);
+
+            let mut display_point = self.point_to_display_point(point, Bias::Right);
+            *display_point.column_mut() = self.line_len(display_point.row());
+            let next_point = self.display_point_to_point(display_point, Bias::Right);
+            if next_point == point || original_point == point || original_point == next_point {
+                return (point, display_point);
+            }
+            point = next_point;
+        }
+    }
+
+    // used by line_mode selections and tries to match vim behavior
+    pub(crate) fn expand_to_line(&self, range: Range<Point>) -> Range<Point> {
+        let new_start = MultiBufferPoint::new(range.start.row, 0);
+        let new_end = if range.end.column > 0 {
+            MultiBufferPoint::new(range.end.row, self.buffer_snapshot().line_len(MultiBufferRow(range.end.row)))
+        } else {
+            range.end
+        };
+
+        new_start..new_end
+    }
+
+    pub(crate) fn point_to_display_point(&self, point: MultiBufferPoint, bias: Bias) -> DisplayPoint {
+        let inlay_point = self.inlay_snapshot().to_inlay_point(point);
+        let fold_point = self.fold_snapshot().to_fold_point(inlay_point, bias);
+        let tab_point = self.tab_snapshot().fold_point_to_tab_point(fold_point);
+        let wrap_point = self.wrap_snapshot().tab_point_to_wrap_point(tab_point);
+        let block_point = self.block_snapshot.to_block_point(wrap_point);
+        DisplayPoint(block_point)
+    }
+
+    /// Inlays at either boundary are excluded; inlays between selected buffer characters are included.
+    pub(crate) fn contiguous_display_point_range_for_buffer_range(
+        &self,
+        range: Range<MultiBufferOffset>,
+    ) -> Option<Range<DisplayPoint>> {
+        if range.is_empty() {
+            return None;
+        }
+
+        let buffer = self.buffer_snapshot();
+        let first_character_end = buffer.clip_offset((range.start + 1_usize).min(range.end), Bias::Right);
+        let last_character_start = buffer.clip_offset(range.end.saturating_sub_usize(1).max(range.start), Bias::Left);
+
+        let mut converter = self.display_point_converter();
+        let first_ranges = converter.map(range.start..first_character_end);
+        let start = first_ranges.first()?.start;
+        if first_character_end == range.end {
+            return Some(start..first_ranges.last()?.end);
+        }
+
+        let last_ranges = converter.map(last_character_start..range.end);
+        Some(start..last_ranges.last()?.end)
+    }
+
+    /// Inputs must have non-decreasing offsets so cursors only advance.
+    pub(crate) fn display_point_converter(&self) -> DisplayPointConverter<'_> {
+        DisplayPointConverter {
+            inlay_cursor: self.inlay_snapshot().buffer_offset_to_inlay_point_cursor(),
+            fold_point_cursor: self.fold_snapshot().fold_point_cursor(),
+            tab_point_cursor: self.tab_snapshot().tab_point_cursor(),
+            wrap_point_cursor: self.wrap_snapshot().wrap_point_cursor(),
+            block_point_cursor: self.block_snapshot.block_point_cursor(),
+            prev_end: None,
+        }
+    }
+
+    pub(crate) fn display_point_to_point(&self, point: DisplayPoint, bias: Bias) -> Point {
+        self.inlay_snapshot().to_buffer_point(self.display_point_to_inlay_point(point, bias))
+    }
+
+    fn display_point_to_inlay_offset(&self, point: DisplayPoint, bias: Bias) -> InlayOffset {
+        self.inlay_snapshot().to_offset(self.display_point_to_inlay_point(point, bias))
+    }
+
+    pub(crate) fn display_point_to_anchor(&self, point: DisplayPoint, bias: Bias) -> Anchor {
+        self.buffer_snapshot().anchor_at(point.to_offset(self, bias), bias)
+    }
+
+    fn display_point_to_inlay_point(&self, point: DisplayPoint, bias: Bias) -> InlayPoint {
+        let block_point = point.0;
+        let wrap_point = self.block_snapshot.to_wrap_point(block_point, bias);
+        let tab_point = self.wrap_snapshot().to_tab_point(wrap_point);
+        let fold_point = self.tab_snapshot().tab_point_to_fold_point(tab_point, bias).0;
+        fold_point.to_inlay_point(self.fold_snapshot())
+    }
+
+    pub(crate) fn display_point_to_fold_point(&self, point: DisplayPoint, bias: Bias) -> FoldPoint {
+        let block_point = point.0;
+        let wrap_point = self.block_snapshot.to_wrap_point(block_point, bias);
+        let tab_point = self.wrap_snapshot().to_tab_point(wrap_point);
+        self.tab_snapshot().tab_point_to_fold_point(tab_point, bias).0
+    }
+
+    fn fold_point_to_display_point(&self, fold_point: FoldPoint) -> DisplayPoint {
+        let tab_point = self.tab_snapshot().fold_point_to_tab_point(fold_point);
+        let wrap_point = self.wrap_snapshot().tab_point_to_wrap_point(tab_point);
+        let block_point = self.block_snapshot.to_block_point(wrap_point);
+        DisplayPoint(block_point)
+    }
+
+    pub(crate) fn max_point(&self) -> DisplayPoint {
+        DisplayPoint(self.block_snapshot.max_point())
+    }
+
+    /// Returns text chunks starting at the given display row until the end of the file.
+    fn text_chunks(&self, display_row: DisplayRow) -> impl Iterator<Item = &str> {
+        self.block_snapshot
+            .chunks(
+                BlockRow(display_row.0)..BlockRow(self.max_point().row().next_row().0),
+                LanguageAwareStyling { syntax: false, diagnostics: false },
+                Highlights::default(),
+            )
+            .map(|h| h.text)
+    }
+
+    fn chunks(
+        &self,
+        display_rows: Range<DisplayRow>,
+        language_aware: LanguageAwareStyling,
+        highlight_styles: HighlightStyles,
+    ) -> DisplayChunks<'_> {
+        self.block_snapshot.chunks(
+            BlockRow(display_rows.start.0)..BlockRow(display_rows.end.0),
+            language_aware,
+            Highlights {
+                text_highlights: Some(&self.text_highlights),
+                inlay_highlights: Some(&self.inlay_highlights),
+                semantic_token_highlights: Some(&self.semantic_token_highlights),
+                styles: highlight_styles,
+            },
+        )
+    }
+
+    pub(crate) fn highlighted_chunks<'a>(
+        &'a self,
+        display_rows: Range<DisplayRow>,
+        language_aware: LanguageAwareStyling,
+        editor_style: &'a EditorStyle,
+    ) -> impl Iterator<Item = HighlightedChunk<'a>> {
+        self.chunks(display_rows, language_aware, HighlightStyles { inlay_hint: Some(editor_style.inlay_hints_style) })
+            .flat_map({
+                // track the current underline style so that we can apply it to
+                // inlay hints within the diagnostic's span
+                let mut current_diagnostic_underline: Option<UnderlineStyle> = None;
+                let mut current_diagnostic_severity: Option<lsp_types::DiagnosticSeverity> = None;
+
+                move |chunk| {
+                    let syntax_highlight_style =
+                        chunk.syntax_highlight_id.and_then(|id| editor_style.syntax.get(id).copied());
+
+                    let chunk_highlight = chunk.highlight_style.map(|chunk_highlight| {
+                        HighlightStyle {
+                            // For color inlays, blend the color with the editor background
+                            // if the color has transparency (alpha < 1.0)
+                            color: chunk_highlight.color.map(|color| {
+                                if chunk.is_inlay && !color.is_opaque() {
+                                    editor_style.background.blend(color)
+                                } else {
+                                    color
+                                }
+                            }),
+                            underline: chunk_highlight.underline.filter(|_| editor_style.show_underlines),
+                            ..chunk_highlight
+                        }
+                    });
+
+                    let (diagnostic_highlight, diagnostic_severity) = if chunk.is_inlay {
+                        (
+                            current_diagnostic_underline
+                                .map(|underline| HighlightStyle { underline: Some(underline), ..Default::default() }),
+                            current_diagnostic_severity,
+                        )
+                    } else {
+                        let severity = chunk.diagnostic_severity.filter(|severity| {
+                            diagnostic_severity_is_visible(self.diagnostics_max_severity, *severity)
+                        });
+                        let highlight = severity.map(|severity| HighlightStyle {
+                            fade_out: chunk.is_unnecessary.then_some(editor_style.unnecessary_code_fade),
+                            underline: self.diagnostic_underline_style(
+                                severity,
+                                chunk.underline,
+                                chunk.is_unnecessary,
+                                editor_style,
+                            ),
+                            ..Default::default()
+                        });
+
+                        current_diagnostic_underline = highlight.as_ref().and_then(|h| h.underline);
+                        current_diagnostic_severity = current_diagnostic_underline.and(severity);
+                        (highlight, current_diagnostic_severity)
+                    };
+
+                    let style = [syntax_highlight_style, chunk_highlight, diagnostic_highlight]
+                        .into_iter()
+                        .flatten()
+                        .reduce(HighlightStyle::highlight);
+
+                    HighlightedChunk {
+                        text: chunk.text,
+                        style,
+                        diagnostic_underline_severity: diagnostic_severity,
+                        is_tab: chunk.is_tab,
+                        is_inlay: chunk.is_inlay,
+                        replacement: chunk.renderer.map(ChunkReplacement::Renderer),
+                    }
+                    .highlight_invisibles(editor_style)
+                }
+            })
+    }
+
+    /// Lexer syntax plus semantic tokens; ranges are relative to `buffer_range.start`.
+    pub(super) fn combined_highlights(
+        &self,
+        multibuffer_range: Range<MultiBufferOffset>,
+        syntax_theme: &theme::SyntaxTheme,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let multibuffer = self.buffer_snapshot();
+
+        let chunks = custom_highlights::CustomHighlightsChunks::new(
+            multibuffer_range,
+            LanguageAwareStyling { syntax: true, diagnostics: true },
+            None,
+            Some(&self.semantic_token_highlights),
+            multibuffer,
+        );
+
+        let mut highlights = Vec::new();
+        let mut offset = 0_usize;
+        for chunk in chunks {
+            let chunk_len = chunk.text.len();
+            if chunk_len == 0 {
+                continue;
+            }
+
+            let syntax_style = chunk.syntax_highlight_id.and_then(|id| syntax_theme.get(id).copied());
+
+            let overlay_style = chunk.highlight_style;
+
+            let combined = match (syntax_style, overlay_style) {
+                (Some(syntax), Some(overlay)) => Some(syntax.highlight(overlay)),
+                (some @ Some(_), None) | (None, some @ Some(_)) => some,
+                (None, None) => None,
+            };
+
+            if let Some(style) = combined {
+                highlights.push((offset..offset + chunk_len, style));
+            }
+            offset += chunk_len;
+        }
+        highlights
+    }
+
+    pub(crate) fn layout_row(
+        &self,
+        display_row: DisplayRow,
+        TextLayoutDetails { text_system, editor_style, rem_size, scroll_anchor: _ }: &TextLayoutDetails,
+    ) -> Arc<LineLayout> {
+        let mut runs = Vec::new();
+        let mut line = String::new();
+
+        let range = display_row..display_row.next_row();
+        for chunk in
+            self.highlighted_chunks(range, LanguageAwareStyling { syntax: false, diagnostics: false }, editor_style)
+        {
+            line.push_str(chunk.text);
+
+            let text_style = if let Some(style) = chunk.style {
+                Cow::Owned(editor_style.text.clone().highlight(style))
+            } else {
+                Cow::Borrowed(&editor_style.text)
+            };
+
+            runs.push(text_style.to_run(chunk.text.len()));
+        }
+
+        if line.ends_with('\n') {
+            line.pop();
+            if let Some(last_run) = runs.last_mut() {
+                last_run.len -= 1;
+                if last_run.len == 0 {
+                    runs.pop();
+                }
+            }
+        }
+
+        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
+        text_system.layout_line(&line, font_size, &runs, None)
+    }
+
+    pub(crate) fn x_for_display_point(
+        &self,
+        display_point: DisplayPoint,
+        text_layout_details: &TextLayoutDetails,
+    ) -> Pixels {
+        let line = self.layout_row(display_point.row(), text_layout_details);
+        line.x_for_index(display_point.column() as usize)
+    }
+
+    pub(crate) fn display_column_for_x(&self, display_row: DisplayRow, x: Pixels, details: &TextLayoutDetails) -> u32 {
+        let layout_line = self.layout_row(display_row, details);
+        layout_line.closest_index_for_x(x) as u32
+    }
+
+    pub(crate) fn grapheme_at(&self, mut point: DisplayPoint) -> Option<SharedString> {
+        point = DisplayPoint(self.block_snapshot.clip_point(point.0, Bias::Left));
+        let chars = self
+            .text_chunks(point.row())
+            .flat_map(str::chars)
+            .skip_while({
+                let mut column = 0;
+                move |char| {
+                    let at_point = column >= point.column();
+                    column += char.len_utf8() as u32;
+                    !at_point
+                }
+            })
+            .take_while({
+                let mut prev = false;
+                move |char| {
+                    let now = char.is_ascii();
+                    let end = char.is_ascii() && (char.is_ascii_whitespace() || prev);
+                    prev = now;
+                    !end
+                }
+            });
+        chars.collect::<String>().graphemes(true).next().map(|s| {
+            if let Some(invisible) = s.chars().next().filter(|&c| is_invisible(c)) {
+                replacement(invisible).map_or_else(|| s.to_owned().into(), SharedString::from)
+            } else if s == "\n" {
+                " ".into()
+            } else {
+                s.to_owned().into()
+            }
+        })
+    }
+
+    pub(crate) fn buffer_chars_at(
+        &self,
+        mut offset: MultiBufferOffset,
+    ) -> impl Iterator<Item = (char, MultiBufferOffset)> + '_ {
+        self.buffer_snapshot().chars_at(offset).map(move |ch| {
+            let ret = (ch, offset);
+            offset += ch.len_utf8();
+            ret
+        })
+    }
+
+    pub(crate) fn clip_point(&self, point: DisplayPoint, bias: Bias) -> DisplayPoint {
+        let mut clipped = self.block_snapshot.clip_point(point.0, bias);
+        if self.clip_at_line_ends {
+            clipped = self.clip_at_line_end(DisplayPoint(clipped)).0;
+        }
+        DisplayPoint(clipped)
+    }
+
+    pub(crate) fn clip_ignoring_line_ends(&self, point: DisplayPoint, bias: Bias) -> DisplayPoint {
+        DisplayPoint(self.block_snapshot.clip_point(point.0, bias))
+    }
+
+    pub(crate) fn inlay_bias_at(&self, point: DisplayPoint) -> Option<Bias> {
+        let wrap_point = self.block_snapshot.to_wrap_point(point.0, Bias::Left);
+        let tab_point = self.block_snapshot.to_tab_point(wrap_point);
+        let (fold_point, _, _) = self.block_snapshot.tab_snapshot.tab_point_to_fold_point(tab_point, Bias::Left);
+        let inlay_point = fold_point.to_inlay_point(&self.block_snapshot.tab_snapshot.fold_snapshot);
+        self.block_snapshot.tab_snapshot.fold_snapshot.inlay_bias_at_point(inlay_point)
+    }
+
+    fn clip_at_line_end(&self, display_point: DisplayPoint) -> DisplayPoint {
+        let mut point = self.display_point_to_point(display_point, Bias::Left);
+
+        if point.column != self.buffer_snapshot().line_len(MultiBufferRow(point.row)) {
+            return display_point;
+        }
+        point.column = point.column.saturating_sub(1);
+        point = self.buffer_snapshot().clip_point(point, Bias::Left);
+        self.point_to_display_point(point, Bias::Left)
+    }
+
+    pub(crate) fn folds_in_range<T>(&self, range: Range<T>) -> impl Iterator<Item = &Fold>
+    where
+        T: ToOffset,
+    {
+        self.fold_snapshot().folds_in_range(range)
+    }
+
+    pub(crate) fn blocks_in_range(&self, rows: Range<DisplayRow>) -> impl Iterator<Item = (DisplayRow, &Block)> {
+        self.block_snapshot
+            .blocks_in_range(BlockRow(rows.start.0)..BlockRow(rows.end.0))
+            .map(|(row, block)| (DisplayRow(row.0), block))
+    }
+
+    /// Rows of the blocks right above `anchor`'s row.
+    pub(crate) fn block_rows_above(&self, anchor: Anchor) -> u32 {
+        self.block_snapshot.block_rows_above(BlockRow(anchor.to_display_point(self).row().0))
+    }
+
+    pub(crate) fn sticky_header_excerpt(&self, row: f64) -> Option<StickyHeaderExcerpt<'_>> {
+        self.block_snapshot.sticky_header_excerpt(row)
+    }
+
+    pub(crate) fn block_for_id(&self, id: BlockId) -> Option<Block> {
+        self.block_snapshot.block_for_id(id)
+    }
+
+    pub(crate) fn intersects_fold<T: ToOffset>(&self, offset: T) -> bool {
+        self.fold_snapshot().intersects_fold(offset)
+    }
+
+    pub(crate) fn is_line_folded(&self, buffer_row: MultiBufferRow) -> bool {
+        self.block_snapshot.is_line_replaced(buffer_row) || self.fold_snapshot().is_line_folded(buffer_row)
+    }
+
+    pub(crate) fn is_block_line(&self, display_row: DisplayRow) -> bool {
+        self.block_snapshot.is_block_line(BlockRow(display_row.0))
+    }
+
+    pub(crate) fn soft_wrap_indent(&self, display_row: DisplayRow) -> Option<u32> {
+        let wrap_row = self.block_snapshot.to_wrap_point(BlockPoint::new(BlockRow(display_row.0), 0), Bias::Left).row();
+        self.wrap_snapshot().soft_wrap_indent(wrap_row)
+    }
+
+    fn line_indent_for_buffer_row(&self, buffer_row: MultiBufferRow) -> LineIndent {
+        self.buffer_snapshot().line_indent_for_row(buffer_row)
+    }
+
+    pub(crate) fn line_len(&self, row: DisplayRow) -> u32 {
+        self.block_snapshot.line_len(BlockRow(row.0))
+    }
+
+    pub(crate) fn longest_row(&self) -> DisplayRow {
+        DisplayRow(self.block_snapshot.longest_row().0)
+    }
+
+    pub(crate) fn starts_indent(&self, buffer_row: MultiBufferRow) -> bool {
+        let max_row = self.buffer_snapshot().max_row();
+        if buffer_row >= max_row {
+            return false;
+        }
+
+        let line_indent = self.line_indent_for_buffer_row(buffer_row);
+        if line_indent.is_line_blank() {
+            return false;
+        }
+
+        (buffer_row.0 + 1..=max_row.0)
+            .find_map(|next_row| {
+                let next_line_indent = self.line_indent_for_buffer_row(MultiBufferRow(next_row));
+                if next_line_indent.raw_len() > line_indent.raw_len() {
+                    Some(true)
+                } else if !next_line_indent.is_line_blank() {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false)
+    }
+
+    /// Returns the indent length of `row` if it starts with a closing bracket.
+    fn closing_bracket_indent_len(&self, row: u32) -> Option<u32> {
+        let snapshot = self.buffer_snapshot();
+        let indent_len = self.line_indent_for_buffer_row(MultiBufferRow(row)).raw_len();
+        let content_start = Point::new(row, indent_len);
+        let line_text: String = snapshot.chars_at(content_start).take_while(|ch| *ch != '\n').collect();
+
+        let scope = snapshot.language_scope_at(Point::new(row, 0))?;
+        if scope.brackets().any(|(pair, _)| line_text.starts_with(&pair.end)) {
+            return Some(indent_len);
+        }
+
+        None
+    }
+
+    pub(crate) fn crease_for_buffer_row(&self, buffer_row: MultiBufferRow) -> Option<Crease<Point>> {
+        let start = MultiBufferPoint::new(buffer_row.0, self.buffer_snapshot().line_len(buffer_row));
+        if let Some(crease) = self.crease_snapshot.query_row(buffer_row, self.buffer_snapshot()) {
+            Some(Crease {
+                range: crease.range.to_point(self.buffer_snapshot()),
+                placeholder: crease.placeholder.clone(),
+                render_toggle: crease.render_toggle.clone(),
+                render_trailer: crease.render_trailer.clone(),
+            })
+        } else if !self.use_lsp_folding_ranges
+            && self.starts_indent(MultiBufferRow(start.row))
+            && !self.is_line_folded(MultiBufferRow(start.row))
+        {
+            let start_line_indent = self.line_indent_for_buffer_row(buffer_row);
+            let snapshot = self.buffer_snapshot();
+            let max_point = snapshot.max_point();
+            let mut closing_row = None;
+
+            // Tells standalone top-level comments (which end the fold) from unindented lines in a multi-line string
+            // or block comment of the folded node (which don't).
+            let foldable_node_end = {
+                let row_start = Point::new(buffer_row.0, 0);
+                let row_end = Point::new(buffer_row.0, snapshot.line_len(buffer_row));
+                snapshot.enclosing_range(row_start..row_end).map(|range| range.end)
+            };
+
+            for row in (buffer_row.0 + 1)..=max_point.row {
+                let line_indent = self.line_indent_for_buffer_row(MultiBufferRow(row));
+                if !line_indent.is_line_blank() && line_indent.raw_len() <= start_line_indent.raw_len() {
+                    let in_string_or_comment_scope =
+                        snapshot.language_scope_at(Point::new(row, 0)).is_some_and(|scope| {
+                            matches!(scope.override_name(), Some("string" | "comment" | "comment.inclusive"))
+                        });
+                    if in_string_or_comment_scope
+                        && let Some(end) = foldable_node_end
+                        && Point::new(row, 0).to_offset(snapshot) < end
+                    {
+                        continue;
+                    }
+
+                    closing_row = Some(row);
+                    break;
+                }
+            }
+
+            let last_non_blank_row = |from_row: u32| -> Point {
+                let mut row = from_row;
+                while row > start.row && self.buffer_snapshot().is_line_blank(MultiBufferRow(row)) {
+                    row -= 1;
+                }
+                Point::new(row, self.buffer_snapshot().line_len(MultiBufferRow(row)))
+            };
+
+            let end = if let Some(row) = closing_row {
+                if let Some(indent_len) = self.closing_bracket_indent_len(row) {
+                    // Include newline and whitespace before closing delimiter,
+                    // so it appears on the same display line as the fold placeholder
+                    Point::new(row, indent_len)
+                } else {
+                    last_non_blank_row(row - 1)
+                }
+            } else {
+                last_non_blank_row(max_point.row)
+            };
+
+            Some(Crease::simple(start..end, self.fold_placeholder.clone()))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) const fn buffer_header_height(&self) -> u32 {
+        self.block_snapshot.buffer_header_height
+    }
+
+    pub(crate) fn fully_replaced_tab_rows(&self, row: u32) -> Option<RangeInclusive<u32>> {
+        if !self.block_snapshot.has_replacement_blocks() || row > self.tab_snapshot().max_point().row() {
+            return None;
+        }
+        let wraps = self.wrap_snapshot();
+        let wrap_point = wraps.tab_point_to_wrap_point(TabPoint::new(row, 0));
+        let input_range = self.block_snapshot.replacement_block_input_range(wrap_point.row())?;
+        let start = wraps.to_tab_point(WrapPoint::new(input_range.start, 0));
+        let start_row = start.row().checked_add(u32::from(start.column() > 0))?;
+        let end_row = if input_range.end > wraps.max_point().row() {
+            self.tab_snapshot().max_point().row()
+        } else {
+            wraps.to_tab_point(WrapPoint::new(input_range.end, 0)).row().checked_sub(1)?
+        };
+        let rows = start_row..=end_row;
+        rows.contains(&row).then_some(rows)
+    }
+
+    fn inlay_offset_to_display_point(&self, offset: InlayOffset, bias: Bias) -> DisplayPoint {
+        let inlay_point = self.inlay_snapshot().to_point(offset);
+        let fold_point = self.fold_snapshot().to_fold_point(inlay_point, bias);
+        self.fold_point_to_display_point(fold_point)
+    }
+}
+
+// `max_severity` is the least severe level still shown; `None` hides every diagnostic.
+fn diagnostic_severity_is_visible(
+    max_severity: Option<lsp_types::DiagnosticSeverity>,
+    severity: lsp_types::DiagnosticSeverity,
+) -> bool {
+    max_severity.is_some_and(|max_severity| severity <= max_severity)
+}
+
+const fn diagnostic_style(severity: lsp_types::DiagnosticSeverity, colors: &StatusColors) -> Hsla {
+    match severity {
+        lsp_types::DiagnosticSeverity::ERROR => colors.error,
+        lsp_types::DiagnosticSeverity::WARNING => colors.warning,
+        lsp_types::DiagnosticSeverity::INFORMATION => colors.info,
+        lsp_types::DiagnosticSeverity::HINT => colors.hint,
+        _ => colors.ignored,
+    }
+}
+
+impl Deref for DisplaySnapshot {
+    type Target = BlockSnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.block_snapshot
+    }
+}
+
+/// A zero-indexed point in a text buffer consisting of a row and column adjusted for inserted blocks.
+#[derive(Copy, Clone, Default, Eq, Ord, PartialOrd, PartialEq)]
+pub struct DisplayPoint(BlockPoint);
+
+impl Debug for DisplayPoint {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_fmt(format_args!("DisplayPoint({}, {})", self.row().0, self.column()))
+    }
+}
+
+impl Add for DisplayPoint {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self::Output {
+        DisplayPoint(BlockPoint(self.0.0 + other.0.0))
+    }
+}
+
+impl Sub for DisplayPoint {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self::Output {
+        DisplayPoint(BlockPoint(self.0.0 - other.0.0))
+    }
+}
+
+#[derive(Debug, Copy, Clone, Default, Eq, Ord, PartialOrd, PartialEq, Deserialize, Hash)]
+#[serde(transparent)]
+pub struct DisplayRow(pub u32);
+
+impl DisplayRow {
+    pub(crate) const fn as_display_point(self) -> DisplayPoint {
+        DisplayPoint::new(self, 0)
+    }
+}
+
+impl Add<DisplayRow> for DisplayRow {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self::Output {
+        DisplayRow(self.0 + other.0)
+    }
+}
+
+impl Add<u32> for DisplayRow {
+    type Output = Self;
+
+    fn add(self, other: u32) -> Self::Output {
+        DisplayRow(self.0 + other)
+    }
+}
+
+impl Sub<DisplayRow> for DisplayRow {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self::Output {
+        DisplayRow(self.0 - other.0)
+    }
+}
+
+impl Sub<u32> for DisplayRow {
+    type Output = Self;
+
+    fn sub(self, other: u32) -> Self::Output {
+        DisplayRow(self.0 - other)
+    }
+}
+
+impl DisplayPoint {
+    pub(crate) const fn new(row: DisplayRow, column: u32) -> Self {
+        Self(BlockPoint(Point::new(row.0, column)))
+    }
+
+    pub(crate) const fn zero() -> Self {
+        Self::new(DisplayRow(0), 0)
+    }
+
+    pub fn row(self) -> DisplayRow {
+        DisplayRow(self.0.row)
+    }
+
+    pub(crate) fn column(self) -> u32 {
+        self.0.column
+    }
+
+    pub(crate) fn row_mut(&mut self) -> &mut u32 {
+        &mut self.0.row
+    }
+
+    pub(crate) fn column_mut(&mut self) -> &mut u32 {
+        &mut self.0.column
+    }
+
+    pub(crate) fn to_point(self, map: &DisplaySnapshot) -> Point {
+        map.display_point_to_point(self, Bias::Left)
+    }
+
+    pub(crate) fn to_offset(self, map: &DisplaySnapshot, bias: Bias) -> MultiBufferOffset {
+        let wrap_point = map.block_snapshot.to_wrap_point(self.0, bias);
+        let tab_point = map.wrap_snapshot().to_tab_point(wrap_point);
+        let fold_point = map.tab_snapshot().tab_point_to_fold_point(tab_point, bias).0;
+        let inlay_point = fold_point.to_inlay_point(map.fold_snapshot());
+        map.inlay_snapshot().to_buffer_offset(map.inlay_snapshot().to_offset(inlay_point))
+    }
+}
+
+impl ToDisplayPoint for MultiBufferOffset {
+    fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint {
+        map.point_to_display_point(self.to_point(map.buffer_snapshot()), Bias::Left)
+    }
+}
+
+impl ToDisplayPoint for MultiBufferOffsetUtf16 {
+    fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint {
+        self.to_offset(map.buffer_snapshot()).to_display_point(map)
+    }
+}
+
+impl ToDisplayPoint for Point {
+    fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint {
+        map.point_to_display_point(*self, Bias::Left)
+    }
+}
+
+impl ToDisplayPoint for Anchor {
+    fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint {
+        self.to_point(map.buffer_snapshot()).to_display_point(map)
+    }
+}
+
+/// Forward-only cursors per layer; a range starting before the previous end transparently resets them,
+/// so overlapping inputs (base and buffer word diffs) stay correct at the cost of a seek.
+pub(crate) struct DisplayPointConverter<'a> {
+    inlay_cursor: BufferOffsetToInlayPointCursor<'a>,
+    fold_point_cursor: FoldPointCursor<'a>,
+    tab_point_cursor: TabPointCursor<'a>,
+    wrap_point_cursor: WrapPointCursor<'a>,
+    block_point_cursor: BlockPointCursor<'a>,
+    prev_end: Option<MultiBufferOffset>,
+}
+
+impl DisplayPointConverter<'_> {
+    pub(crate) fn map(&mut self, range: Range<MultiBufferOffset>) -> SmallVec<[Range<DisplayPoint>; 1]> {
+        if self.prev_end.is_some_and(|prev_end| range.start < prev_end) {
+            // The input went backward relative to where the cursors are
+            // positioned; reset them so they can seek freely.
+            self.inlay_cursor.reset();
+            self.fold_point_cursor.reset();
+            self.tab_point_cursor.reset();
+            self.wrap_point_cursor.reset();
+            self.block_point_cursor.reset();
+        }
+        self.prev_end = Some(range.end);
+
+        let inlay_ranges = self.inlay_cursor.map(range);
+        inlay_ranges
+            .into_iter()
+            .map(|inlay_range| {
+                let start = self.inlay_point_to_display_point(inlay_range.start);
+                let end = self.inlay_point_to_display_point(inlay_range.end);
+                start..end
+            })
+            .collect()
+    }
+
+    fn inlay_point_to_display_point(&mut self, inlay_point: InlayPoint) -> DisplayPoint {
+        let fold_point = self.fold_point_cursor.map(inlay_point, Bias::Left);
+        let tab_point = self.tab_point_cursor.map(fold_point);
+        let wrap_point = self.wrap_point_cursor.map(tab_point);
+        DisplayPoint(self.block_point_cursor.map(wrap_point))
+    }
+}
+
+/// Sorts edits by old start and merges overlapping or touching ones, in place.
+fn consolidate_edits<D: Ord + Copy>(mut edits: Vec<text::Edit<D>>) -> Vec<text::Edit<D>> {
+    edits.sort_unstable_by(|a, b| a.old.start.cmp(&b.old.start).then_with(|| b.old.end.cmp(&a.old.end)));
+    edits.dedup_by(|edit, prev| {
+        if prev.old.end < edit.old.start {
+            return false;
+        }
+        prev.old.end = prev.old.end.max(edit.old.end);
+        prev.new.start = prev.new.start.min(edit.new.start);
+        prev.new.end = prev.new.end.max(edit.new.end);
+        true
+    });
+    edits
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+    use std::sync::Arc;
+
+    use gpui::HighlightStyle;
+    use multi_buffer::Anchor;
+    use rustc_hash::FxHashMap;
+
+    use super::HighlightKey;
+    use super::TextHighlights;
+    use super::consolidate_edits;
+    use super::diagnostic_severity_is_visible;
+    use super::same_text_highlights;
+
+    fn highlights(entries: Vec<(HighlightKey, Option<gpui::Hsla>)>) -> TextHighlights {
+        let mut map = FxHashMap::default();
+        for (key, color) in entries {
+            let style = HighlightStyle { color, ..HighlightStyle::default() };
+            map.insert(key, Arc::new((style, vec![Anchor::Min..Anchor::Max])));
+        }
+        Arc::new(map)
+    }
+
+    #[test]
+    fn equal_content_counts_as_same_even_when_rebuilt() {
+        let a = highlights(vec![(HighlightKey::SpellCheck, None)]);
+        assert!(same_text_highlights(&a, &a));
+        assert!(same_text_highlights(&a, &highlights(vec![(HighlightKey::SpellCheck, None)])));
+    }
+
+    #[test]
+    fn different_keys_or_styles_count_as_changed() {
+        let a = highlights(vec![(HighlightKey::SpellCheck, None)]);
+        assert!(!same_text_highlights(
+            &a,
+            &highlights(vec![(HighlightKey::SpellCheck, Some(gpui::hsla(0., 1., 0.5, 1.)))])
+        ));
+        assert!(!same_text_highlights(&a, &highlights(vec![(HighlightKey::BufferSearchHighlights, None)])));
+        assert!(!same_text_highlights(&a, &highlights(Vec::new())));
+    }
+
+    #[test]
+    fn max_severity_bounds_which_diagnostics_show() {
+        use lsp_types::DiagnosticSeverity as Severity;
+        let all = [Severity::ERROR, Severity::WARNING, Severity::INFORMATION, Severity::HINT];
+        let visible = |max| all.map(|severity| diagnostic_severity_is_visible(max, severity));
+        assert_eq!(visible(None), [false; 4]);
+        assert_eq!(visible(Some(Severity::WARNING)), [true, true, false, false]);
+        assert_eq!(visible(Some(Severity::HINT)), [true; 4]);
+    }
+
+    fn edit(old: Range<u32>, new: Range<u32>) -> text::Edit<u32> {
+        text::Edit { old, new }
+    }
+
+    #[test]
+    fn sorts_and_merges_overlapping_or_touching() {
+        assert!(consolidate_edits::<u32>(vec![]).is_empty());
+        let edits =
+            vec![edit(10..12, 10..14), edit(0..2, 0..2), edit(1..5, 1..6), edit(5..6, 6..7), edit(20..20, 21..25)];
+        assert_eq!(consolidate_edits(edits), vec![edit(0..6, 0..7), edit(10..12, 10..14), edit(20..20, 21..25)]);
+        // Contained edits and identical starts collapse into the widest one.
+        let edits = vec![edit(3..4, 3..4), edit(0..8, 0..9), edit(0..2, 0..2)];
+        assert_eq!(consolidate_edits(edits), vec![edit(0..8, 0..9)]);
+    }
+}

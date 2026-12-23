@@ -143,7 +143,7 @@ use worktree::EntryKind;
 use worktree::ProjectEntryId;
 use worktree::Worktree;
 
-use crate::undo::UndoManager;
+use crate::project_panel::undo::UndoManager;
 
 mod clipboard;
 mod drag;

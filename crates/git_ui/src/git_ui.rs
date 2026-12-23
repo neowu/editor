@@ -61,12 +61,12 @@ use workspace::notifications::DetachAndPromptErr as _;
 use workspace::notifications::NotificationId;
 use workspace::notifications::NotifyTaskExt as _;
 
-use crate::commit_details_panel::CommitRange;
-use crate::commit_view::CommitView;
-use crate::file_list::GitStatusEntry;
-use crate::git_panel::GitPanel;
-use crate::solo_diff_view::SoloDiffView;
-use crate::text_diff_view::TextDiffView;
+use crate::git_ui::commit_details_panel::CommitRange;
+use crate::git_ui::commit_view::CommitView;
+use crate::git_ui::file_list::GitStatusEntry;
+use crate::git_ui::git_panel::GitPanel;
+use crate::git_ui::solo_diff_view::SoloDiffView;
+use crate::git_ui::text_diff_view::TextDiffView;
 
 mod blame_ui;
 pub mod branch_diff;
@@ -85,7 +85,7 @@ mod git_picker;
 pub mod multi_diff_view;
 pub mod project_diff;
 mod remote_button;
-pub(crate) mod remote_output;
+mod remote_output;
 mod revision_semantics;
 pub mod solo_diff_view;
 mod stash_picker;

@@ -75,9 +75,9 @@ use worktree::Worktree;
 use worktree_store::WorktreeStore;
 use worktree_store::WorktreeStoreEvent;
 
-use crate::git_store::GitStore;
-use crate::project_search::Search;
-use crate::worktree_store::WorktreeIdCounter;
+use crate::project::git_store::GitStore;
+use crate::project::project_search::Search;
+use crate::project::worktree_store::WorktreeIdCounter;
 
 mod biome;
 mod buffer_store;

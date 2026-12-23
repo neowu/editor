@@ -116,7 +116,7 @@ pub struct Picker<D: PickerDelegate> {
     /// Bounds tracking for items (for aside positioning) - maps item index to bounds.
     item_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     /// Shared by every picker with this delegate type.
-    pub(crate) actions: &'static gpui::ActionTable<Self>,
+    actions: &'static gpui::ActionTable<Self>,
 }
 
 pub trait PickerDelegate: Sized + 'static {
