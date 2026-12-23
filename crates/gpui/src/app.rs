@@ -1305,13 +1305,14 @@ impl App {
 
     /// Tell GPUI that an entity has changed and observers of it should be notified.
     pub fn notify(&mut self, entity_id: EntityId) {
-        let window_invalidators = mem::take(self.window_invalidators_by_entity.entry(entity_id).or_default());
-
         // `window_invalidators_by_entity` is monotonic; filter through `tracked_entities` so only windows
         // currently displaying the entity are invalidated.
         // lint: expect(module_cycle)
-        let live_invalidators: SmallVec<[WindowInvalidator; 2]> = window_invalidators
-            .iter()
+        let live_invalidators: SmallVec<[WindowInvalidator; 2]> = self
+            .window_invalidators_by_entity
+            .get(&entity_id)
+            .into_iter()
+            .flatten()
             .filter(|(window_id, _)| self.tracked_entities.get(window_id).is_some_and(|set| set.contains(&entity_id)))
             .map(|(_, invalidator)| invalidator.clone())
             .collect();
@@ -1326,8 +1327,6 @@ impl App {
                 invalidator.invalidate_view(entity_id, self);
             }
         }
-
-        self.window_invalidators_by_entity.insert(entity_id, window_invalidators);
     }
 
     /// Whether a window's last frame read this entity without drawing it as a view (an updating window counts).
