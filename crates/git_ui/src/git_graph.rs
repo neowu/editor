@@ -152,7 +152,6 @@ use workspace::item::ItemEvent;
 use workspace::item::ItemHandle;
 use workspace::item::TabTooltipContent;
 
-use crate::PrimaryRemoteAction;
 use crate::branch_picker;
 use crate::commit_context_menu::CommitContextMenuData;
 use crate::commit_context_menu::commit_context_menu;
@@ -170,14 +169,15 @@ use crate::commit_view::CommitView;
 use crate::commit_view::GitBlob;
 use crate::commit_view::open_commit_file;
 use crate::commit_view::open_file_in_project;
-use crate::delete_tag;
-use crate::git_action_tooltip;
 use crate::git_panel::GitPanel;
 use crate::git_panel::RemoteOperationChanged;
-use crate::primary_remote_action;
-use crate::remote_action_menu;
-use crate::remote_operation_tooltip;
+use crate::remote_button::PrimaryRemoteAction;
+use crate::remote_button::git_action_tooltip;
+use crate::remote_button::primary_remote_action;
+use crate::remote_button::remote_action_menu;
+use crate::remote_button::remote_operation_tooltip;
 use crate::solo_diff_view::SoloDiffView;
+use crate::tag::delete_tag;
 
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.5);
 const COMMIT_CIRCLE_STROKE_WIDTH: Pixels = px(1.5);

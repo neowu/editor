@@ -3,14 +3,14 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::Diagnostic;
-use crate::PartialResultParams;
-use crate::StaticRegistrationOptions;
-use crate::TextDocumentIdentifier;
-use crate::TextDocumentRegistrationOptions;
-use crate::Uri;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
+use crate::base::TextDocumentIdentifier;
+use crate::diagnostic::Diagnostic;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::StaticRegistrationOptions;
+use crate::registration::TextDocumentRegistrationOptions;
+use crate::registration::WorkDoneProgressOptions;
+use crate::uri::Uri;
 
 #[derive(Debug, Eq, PartialEq, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

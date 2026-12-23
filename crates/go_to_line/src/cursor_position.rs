@@ -1,4 +1,3 @@
-use std::num::NonZeroU32;
 use std::time::Duration;
 
 use actions::go_to_line::ToggleGoToLine;
@@ -18,7 +17,6 @@ use gpui::WeakEntity;
 use gpui::Window;
 use gpui::div;
 use multi_buffer::MBTextSummary;
-use multi_buffer::MultiBufferSnapshot;
 use path::FILE_ROW_COLUMN_DELIMITER;
 use rope::Point;
 use text::Selection;
@@ -31,6 +29,9 @@ use workspace::StatusItemView;
 use workspace::Workspace;
 use workspace::item::ItemHandle;
 use workspace::status_item_color;
+
+use crate::caret_position::UserCaretPosition;
+use crate::modal::GoToLine;
 
 #[derive(Copy, Clone, Debug, Default, PartialOrd, PartialEq)]
 struct SelectionStats {
@@ -46,37 +47,6 @@ pub struct CursorPosition {
     workspace: WeakEntity<Workspace>,
     update_position: Task<()>,
     observe_active_editor: Option<Subscription>,
-}
-
-/// 1-based: a character of 1 means before the first character, as in other editors.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UserCaretPosition {
-    pub(crate) line: NonZeroU32,
-    pub(crate) character: NonZeroU32,
-}
-
-impl UserCaretPosition {
-    pub(crate) fn at_selection_end(selection: &Selection<Point>, snapshot: &MultiBufferSnapshot) -> Self {
-        let selection_end = selection.head();
-        let (line, character) = if let Some((buffer_snapshot, point)) = snapshot.point_to_buffer_point(selection_end) {
-            let line_start = Point::new(point.row, 0);
-
-            let chars_to_last_position =
-                buffer_snapshot.text_summary_for_range::<rope::TextSummary, _>(line_start..point).chars as u32;
-            (line_start.row, chars_to_last_position)
-        } else {
-            let line_start = Point::new(selection_end.row, 0);
-
-            let chars_to_last_position =
-                snapshot.text_summary_for_range::<MBTextSummary, _>(line_start..selection_end).chars as u32;
-            (selection_end.row, chars_to_last_position)
-        };
-
-        Self {
-            line: NonZeroU32::new(line + 1).expect("added 1"),
-            character: NonZeroU32::new(character + 1).expect("added 1"),
-        }
-    }
 }
 
 impl CursorPosition {
@@ -168,7 +138,7 @@ impl Render for CursorPosition {
             let open = self
                 .workspace
                 .upgrade()
-                .is_some_and(|workspace| workspace.read(cx).active_modal::<crate::GoToLine>(cx).is_some());
+                .is_some_and(|workspace| workspace.read(cx).active_modal::<GoToLine>(cx).is_some());
 
             el.child(
                 Button::new("go-to-line-column", text)
@@ -183,7 +153,7 @@ impl Render for CursorPosition {
                                     && let Some(buffer) = editor.read(cx).active_buffer(cx)
                                 {
                                     workspace.toggle_modal(window, cx, |window, cx| {
-                                        crate::GoToLine::new(editor, buffer, window, cx)
+                                        GoToLine::new(editor, buffer, window, cx)
                                     });
                                 }
                             });

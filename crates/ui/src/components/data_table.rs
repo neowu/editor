@@ -30,19 +30,19 @@ use gpui::div;
 use gpui::transparent_black;
 use gpui::uniform_list;
 
-use crate::HeaderResizeInfo;
-use crate::RedistributableColumnsState;
-use crate::ScrollAxes;
-use crate::ScrollableHandle as _;
-use crate::Scrollbars;
-use crate::StyledExt as _;
-use crate::StyledTypography as _;
-use crate::WithScrollbar as _;
-use crate::bind_redistributable_columns;
-use crate::h_flex;
-use crate::render_redistributable_columns_resize_handles;
+use crate::components::redistributable_columns::HeaderResizeInfo;
+use crate::components::redistributable_columns::RedistributableColumnsState;
+use crate::components::redistributable_columns::bind_redistributable_columns;
+use crate::components::redistributable_columns::render_redistributable_columns_resize_handles;
+use crate::components::scrollbar::ScrollAxes;
+use crate::components::scrollbar::ScrollableHandle as _;
+use crate::components::scrollbar::Scrollbars;
+use crate::components::scrollbar::WithScrollbar as _;
+use crate::components::stack::h_flex;
+use crate::styles::StyledTypography as _;
 use crate::table_row::IntoTableRow as _;
 use crate::table_row::TableRow;
+use crate::traits::styled_ext::StyledExt as _;
 
 /// Represents an unchecked table row, which is a vector of elements.
 /// Will be converted into `TableRow<T>` internally.

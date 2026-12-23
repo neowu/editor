@@ -28,9 +28,9 @@ use gpui::relative;
 use gpui::transparent_black;
 use smallvec::SmallVec;
 
-use crate::Color;
-use crate::DynamicSpacing;
-use crate::ElevationIndex;
+use crate::styles::Color;
+use crate::styles::DynamicSpacing;
+use crate::styles::ElevationIndex;
 use crate::styles::StyledTypography as _;
 use crate::styles::rems_from_px;
 use crate::traits::clickable::Clickable;

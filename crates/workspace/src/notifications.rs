@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::fmt::Debug;
 use std::fmt::Display;
 use std::ops::Deref;
@@ -34,7 +35,7 @@ use parking_lot::Mutex;
 use refineable::Refineable as _;
 use ui::font;
 
-use crate::Toast;
+use crate::ToastOnClick;
 use crate::Workspace;
 use crate::workspace_error::WorkspaceError;
 
@@ -860,5 +861,40 @@ where
             }
             None
         })
+    }
+}
+
+#[derive(Clone)]
+pub struct Toast {
+    id: NotificationId,
+    message: Cow<'static, str>,
+    autohide: bool,
+    on_click: Option<(Cow<'static, str>, ToastOnClick)>,
+}
+
+impl Toast {
+    pub fn new<I: Into<Cow<'static, str>>>(id: NotificationId, message: I) -> Self {
+        Toast { id, message: message.into(), on_click: None, autohide: false }
+    }
+
+    pub const fn autohide(mut self) -> Self {
+        self.autohide = true;
+        self
+    }
+
+    /// Adds a button labelled `label` that runs `on_click`.
+    pub fn on_click(
+        mut self,
+        label: impl Into<Cow<'static, str>>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some((label.into(), Arc::new(on_click)));
+        self
+    }
+}
+
+impl PartialEq for Toast {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.message == other.message && self.on_click.is_some() == other.on_click.is_some()
     }
 }

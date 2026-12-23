@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::DynamicRegistrationClientCapabilities;
-use crate::TextDocumentRegistrationOptions;
-use crate::WorkDoneProgressOptions;
+use crate::registration::DynamicRegistrationClientCapabilities;
+use crate::registration::TextDocumentRegistrationOptions;
+use crate::registration::WorkDoneProgressOptions;
 
 pub type MonikerClientCapabilities = DynamicRegistrationClientCapabilities;
 

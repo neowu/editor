@@ -13,21 +13,21 @@ use std::ops::Deref;
 use std::panic;
 use std::sync::Arc;
 
-use crate::App;
-use crate::ArenaBox;
-use crate::AvailableSpace;
-use crate::Bounds;
-use crate::Context;
-use crate::DispatchNodeId;
-use crate::ElementId;
-use crate::FocusHandle;
-use crate::LayoutId;
-use crate::Pixels;
-use crate::Point;
-use crate::Size;
-use crate::Style;
-use crate::Window;
+use crate::app::App;
+use crate::app::Context;
+use crate::arena::ArenaBox;
+use crate::geometry::Bounds;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::Size;
+use crate::key_dispatch::DispatchNodeId;
+use crate::style::Style;
+use crate::taffy::AvailableSpace;
+use crate::taffy::LayoutId;
 use crate::util::FluentBuilder;
+use crate::window::ElementId;
+use crate::window::FocusHandle;
+use crate::window::Window;
 use crate::window::with_element_arena;
 
 /// Implemented by types that participate in laying out and painting the contents of a window.

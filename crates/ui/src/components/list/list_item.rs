@@ -24,9 +24,9 @@ use gpui::relative;
 use gpui::rems;
 use smallvec::SmallVec;
 
-use crate::Disclosure;
-use crate::DynamicSpacing;
-use crate::h_flex;
+use crate::components::disclosure::Disclosure;
+use crate::components::stack::h_flex;
+use crate::styles::DynamicSpacing;
 use crate::traits::disableable::Disableable;
 use crate::traits::toggleable::Toggleable;
 use crate::traits::visible_on_hover::VisibleOnHover as _;

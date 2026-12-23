@@ -12,8 +12,8 @@ use language::language_settings::WordsCompletionMode;
 use rustc_hash::FxHashMap;
 use task::SpawnInTerminal;
 
-use crate::LanguageDef;
-use crate::lines;
+use crate::language_def::LanguageDef;
+use crate::source_text::lines;
 
 /// Environment variable carrying a code block's text into the program that runs it.
 /// Passing it through the environment keeps the user's shell from re-parsing the code.

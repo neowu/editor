@@ -1,29 +1,29 @@
 use std::f32::consts::TAU;
 use std::time::Duration;
 
-use crate::App;
-use crate::Bounds;
-use crate::Element;
-use crate::GlobalElementId;
-use crate::Hitbox;
-use crate::InteractiveElement;
-use crate::Interactivity;
-use crate::IntoElement;
-use crate::LayoutId;
-use crate::Pixels;
-use crate::Point;
-use crate::Radians;
-use crate::SharedString;
-use crate::Size;
-use crate::SpriteAnimation;
-use crate::StyleRefinement;
-use crate::Styled;
-use crate::TransformationMatrix;
-use crate::Window;
-use crate::point;
-use crate::px;
-use crate::radians;
-use crate::size;
+use crate::app::App;
+use crate::element::Element;
+use crate::element::GlobalElementId;
+use crate::element::IntoElement;
+use crate::elements::div::InteractiveElement;
+use crate::elements::div::Interactivity;
+use crate::geometry::Bounds;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::Radians;
+use crate::geometry::Size;
+use crate::geometry::point;
+use crate::geometry::px;
+use crate::geometry::radians;
+use crate::geometry::size;
+use crate::scene::SpriteAnimation;
+use crate::scene::TransformationMatrix;
+use crate::shared_string::SharedString;
+use crate::style::StyleRefinement;
+use crate::styled::Styled;
+use crate::taffy::LayoutId;
+use crate::window::Hitbox;
+use crate::window::Window;
 
 /// An SVG element.
 pub struct Svg {

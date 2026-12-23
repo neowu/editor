@@ -16,7 +16,6 @@ use futures::select_biased;
 use gpui::AppContext as _;
 use gpui::Context;
 use gpui::Entity;
-use gpui::SharedString;
 use gpui::Task;
 use language::Buffer;
 use language::BufferSnapshot;
@@ -40,11 +39,12 @@ use super::LanguageServerToQuery;
 use super::LspStore;
 use super::capabilities::completion_trigger_characters_for_buffer;
 use super::capabilities::lsp_command_allowed_for_buffer;
-use crate::Completion;
-use crate::CompletionDisplayOptions;
-use crate::CompletionResponse;
-use crate::CompletionSource;
-use crate::CoreCompletion;
+use crate::lsp_data::Completion;
+use crate::lsp_data::CompletionDisplayOptions;
+use crate::lsp_data::CompletionDocumentation;
+use crate::lsp_data::CompletionResponse;
+use crate::lsp_data::CompletionSource;
+use crate::lsp_data::CoreCompletion;
 use crate::lsp_store::lsp_command::GetCompletions;
 
 fn resolve_word_completion(snapshot: &BufferSnapshot, completion: &mut Completion) {
@@ -134,46 +134,6 @@ async fn populate_labels_for_completions(
         }
     }
     completions
-}
-
-#[derive(Clone, Debug)]
-pub enum CompletionDocumentation {
-    /// There is no documentation for this completion.
-    Undocumented,
-    /// A single line of documentation.
-    SingleLine(SharedString),
-    /// Multiple lines of plain text documentation.
-    MultiLinePlainText(SharedString),
-    /// Markdown documentation.
-    MultiLineMarkdown(SharedString),
-    /// Both single line and multiple lines of plain text documentation.
-    SingleLineAndMultiLinePlainText { single_line: SharedString, plain_text: Option<SharedString> },
-}
-
-impl From<lsp_types::Documentation> for CompletionDocumentation {
-    fn from(docs: lsp_types::Documentation) -> Self {
-        match docs {
-            lsp_types::Documentation::String(text) => {
-                if text.lines().count() <= 1 {
-                    CompletionDocumentation::SingleLine(text.trim().to_owned().into())
-                } else {
-                    CompletionDocumentation::MultiLinePlainText(text.into())
-                }
-            }
-
-            lsp_types::Documentation::MarkupContent(lsp_types::MarkupContent { kind, value }) => match kind {
-                lsp_types::MarkupKind::PlainText => {
-                    if value.lines().count() <= 1 {
-                        CompletionDocumentation::SingleLine(value.into())
-                    } else {
-                        CompletionDocumentation::MultiLinePlainText(value.into())
-                    }
-                }
-
-                lsp_types::MarkupKind::Markdown => CompletionDocumentation::MultiLineMarkdown(value.into()),
-            },
-        }
-    }
 }
 
 /// Completion parts may contain newlines or long spaces, which make `UniformList` entries bloat;

@@ -1,6 +1,7 @@
 use std::cmp;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -39,11 +40,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use super::EditorElement;
 use super::EditorLayout;
 use super::LineHighlightSpec;
-use super::LineWithInvisibles;
-use super::mark_active_rows;
+use super::line::LineWithInvisibles;
 use crate::CursorShape;
-use crate::DisplayPoint;
-use crate::DisplayRow;
 use crate::EditorSnapshot;
 use crate::Point;
 use crate::RowExt as _;
@@ -51,6 +49,8 @@ use crate::Selection;
 use crate::cursor_motion::CursorViewport;
 use crate::cursor_motion::LogicalCursorPosition;
 use crate::cursor_motion::animated_corners_overlap_target;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
 use crate::display_map::DisplaySnapshot;
 use crate::display_map::ToDisplayPoint;
 use crate::scroll::ScrollOffset;
@@ -595,6 +595,19 @@ fn cursor_markers(
         let markers = positions.collect::<Vec<_>>();
         let any_non_visible = markers.iter().any(|position| !visible_row_range.contains(&position.row()));
         (markers, any_non_visible)
+    }
+}
+
+/// Block rows are skipped: none can be the current line, and the split's left side draws no header over
+/// them, so a highlight there shows as a stray band around a folded file's header.
+pub(super) fn mark_active_rows(
+    active_rows: &mut BTreeMap<DisplayRow, LineHighlightSpec>,
+    rows: RangeInclusive<u32>,
+    has_selection: bool,
+    is_block_line: impl Fn(DisplayRow) -> bool,
+) {
+    for row in rows.map(DisplayRow).filter(|row| !is_block_line(*row)) {
+        active_rows.entry(row).or_default().selection |= has_selection;
     }
 }
 

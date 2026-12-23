@@ -9,7 +9,7 @@ use sum_tree::Bias;
 use unicode_segmentation::GraphemeCursor;
 use unicode_segmentation::GraphemeIncomplete;
 
-use crate::DisplayPoint;
+use crate::display_map::DisplayPoint;
 use crate::display_map::DisplaySnapshot;
 use crate::display_map::FoldPoint;
 use crate::display_map::Highlights;

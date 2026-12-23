@@ -15,11 +15,11 @@ use gpui::div;
 use gpui::px;
 use smallvec::SmallVec;
 
-use crate::DynamicSpacing;
-use crate::Tab;
-use crate::TabStyle;
+use crate::components::stack::h_flex;
 use crate::components::tab::FOLDER_TAB_RADIUS;
-use crate::h_flex;
+use crate::components::tab::Tab;
+use crate::components::tab::TabStyle;
+use crate::styles::DynamicSpacing;
 
 #[derive(IntoElement)]
 pub struct TabBar {

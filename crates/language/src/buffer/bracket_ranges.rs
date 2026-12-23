@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use text::ToOffset;
 
-use crate::BufferSnapshot;
+use crate::buffer::BufferSnapshot;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BracketMatch {

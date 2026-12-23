@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
-use crate::Action;
-use crate::AsKeystroke;
-use crate::Keystroke;
-use crate::TypeIdHashBuilder;
-use crate::Unbind;
-use crate::is_no_action;
-use crate::is_unbind;
+use crate::action::Action;
+use crate::action::Unbind;
+use crate::action::is_no_action;
+use crate::action::is_unbind;
+use crate::platform::AsKeystroke;
+use crate::platform::Keystroke;
+use crate::util::TypeIdHashBuilder;
 
 mod binding;
 mod context;

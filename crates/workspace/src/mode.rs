@@ -19,10 +19,10 @@ use ui::Tab;
 use ui::utils::CARD_GAP;
 use ui::utils::window_drag_area;
 
-use crate::Pane;
 use crate::Workspace;
-use crate::WorkspaceMode;
 use crate::dock::Dock;
+use crate::pane::Pane;
+use crate::workspace_mode::WorkspaceMode;
 
 mod editor;
 mod git_history;

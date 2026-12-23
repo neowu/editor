@@ -5,11 +5,11 @@ use heapless::String as ArrayString;
 use sum_tree::Bias;
 use unicode_segmentation::GraphemeCursor;
 
-use crate::OffsetUtf16;
-use crate::Point;
-use crate::PointUtf16;
-use crate::TextSummary;
-use crate::Unclipped;
+use crate::offset_utf16::OffsetUtf16;
+use crate::point::Point;
+use crate::point_utf16::PointUtf16;
+use crate::text_summary::TextSummary;
+use crate::unclipped::Unclipped;
 
 pub(crate) type Bitmap = u128;
 

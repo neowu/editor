@@ -14,6 +14,7 @@ use gpui::App;
 use language::BufferSnapshot;
 use language::CharClassifier;
 use language::DiagnosticEntryRef;
+use language::IndentGuideSettings;
 use language::IndentSize;
 use language::Language;
 use language::LanguageScope;
@@ -28,15 +29,14 @@ use text::BufferId;
 use text::LineIndent;
 use theme::SyntaxTheme;
 
-use super::Anchor;
-use super::BufferOffset;
-use super::IndentGuide;
-use super::MultiBufferDimension;
-use super::MultiBufferOffset;
-use super::MultiBufferRow;
 use super::MultiBufferSnapshot;
-use super::ToOffset;
-use super::ToPoint;
+use super::anchor::Anchor;
+use super::dimension::BufferOffset;
+use super::dimension::MultiBufferDimension;
+use super::dimension::MultiBufferOffset;
+use super::dimension::MultiBufferRow;
+use super::dimension::ToOffset;
+use super::dimension::ToPoint;
 
 impl MultiBufferSnapshot {
     pub fn suggested_indents(
@@ -634,5 +634,21 @@ impl MultiBufferSnapshot {
                 })
                 .collect(),
         ))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndentGuide {
+    pub buffer_id: BufferId,
+    pub start_row: MultiBufferRow,
+    pub end_row: MultiBufferRow,
+    pub depth: u32,
+    pub tab_size: u32,
+    pub settings: IndentGuideSettings,
+}
+
+impl IndentGuide {
+    pub const fn indent_level(&self) -> u32 {
+        self.depth * self.tab_size
     }
 }

@@ -6,8 +6,8 @@ use gpui::Styled as _;
 use gpui::Window;
 use gpui::div;
 
-use crate::Icon;
-use crate::IconDecoration;
+use crate::components::icon::Icon;
+use crate::components::icon::icon_decoration::IconDecoration;
 
 #[derive(IntoElement)]
 pub struct DecoratedIcon {

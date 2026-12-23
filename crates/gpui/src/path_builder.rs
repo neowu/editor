@@ -23,11 +23,11 @@ use lyon::tessellation::StrokeTessellator;
 use lyon::tessellation::StrokeVertex;
 use lyon::tessellation::VertexBuffers;
 
-use crate::Path;
-use crate::Pixels;
-use crate::Point;
-use crate::point;
-use crate::px;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::point;
+use crate::geometry::px;
+use crate::scene::Path;
 
 /// Style of the PathBuilder.
 enum PathStyle {

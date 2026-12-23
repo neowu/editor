@@ -5,10 +5,10 @@ use std::ops::Deref;
 use smallvec::SmallVec;
 
 use super::Window;
-use crate::Bounds;
-use crate::ContentMask;
-use crate::CursorStyle;
-use crate::Pixels;
+use crate::geometry::Bounds;
+use crate::geometry::ContentMask;
+use crate::geometry::Pixels;
+use crate::platform::CursorStyle;
 
 #[derive(Clone)]
 pub(crate) struct CursorStyleRequest {

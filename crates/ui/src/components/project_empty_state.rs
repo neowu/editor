@@ -11,15 +11,15 @@ use gpui::Styled as _;
 use gpui::Window;
 use gpui::div;
 
-use crate::Button;
-use crate::Color;
-use crate::KeyBinding;
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::LabelSize;
+use crate::components::button::Button;
+use crate::components::keybinding::KeyBinding;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::label::LabelSize;
+use crate::components::stack::v_flex;
+use crate::styles::Color;
 use crate::traits::clickable::Clickable as _;
 use crate::traits::fixed::FixedWidth as _;
-use crate::v_flex;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 

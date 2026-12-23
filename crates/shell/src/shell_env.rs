@@ -14,8 +14,8 @@ use exception::exception;
 use rustc_hash::FxHashMap;
 use serde::Deserialize as _;
 
-use crate::ShellKind;
-use crate::get_system_shell;
+use crate::shell_kind::ShellKind;
+use crate::shell_kind::get_system_shell;
 
 fn parse_env_map_from_noisy_output(output: &str) -> Result<FxHashMap<String, String>, Exception> {
     for (position, _) in output.match_indices('{') {
@@ -191,7 +191,7 @@ async fn capture_unix(
 
     command.arg(&command_string);
 
-    crate::set_pre_exec_to_start_new_session(&mut command);
+    set_pre_exec_to_start_new_session(&mut command);
 
     let (env_output, process_output) = spawn_and_read_fd(command, FD_STDIN).await?;
     let env_output = String::from_utf8_lossy(&env_output);
@@ -244,6 +244,22 @@ async fn spawn_and_read_fd(
     reader.read_to_end(&mut buffer)?;
 
     Ok((buffer, process.output().await?))
+}
+
+/// A new session keeps interactive shells from taking control of the terminal; see
+/// <https://registerspill.thorstenball.com/p/how-to-lose-control-of-your-shell>.
+pub fn set_pre_exec_to_start_new_session(command: &mut process::Command) -> &mut process::Command {
+    // safety: code in pre_exec should be signal safe.
+    // https://man7.org/linux/man-pages/man7/signal-safety.7.html
+
+    unsafe {
+        use std::os::unix::process::CommandExt as _;
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    };
+    command
 }
 
 #[cfg(test)]

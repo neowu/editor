@@ -48,8 +48,8 @@ use text::Patch;
 use super::ChunkRendererId;
 use super::Highlights;
 use super::custom_highlights::CustomHighlightsChunks;
-use crate::ChunkRenderer;
-use crate::HighlightStyles;
+use crate::display_map::ChunkRenderer;
+use crate::display_map::HighlightStyles;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Inlay {

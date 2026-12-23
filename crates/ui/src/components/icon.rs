@@ -14,8 +14,8 @@ use gpui::Window;
 use gpui::svg;
 use icons::SvgIcon;
 
-use crate::Color;
-use crate::DynamicSpacing;
+use crate::styles::Color;
+use crate::styles::DynamicSpacing;
 use crate::styles::rems_from_px;
 use crate::traits::transformable::Transformable;
 

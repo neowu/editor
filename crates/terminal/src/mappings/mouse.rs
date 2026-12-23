@@ -26,7 +26,7 @@ use gpui::ScrollWheelEvent;
 /// with modifications for our circumstances.
 use gpui::px;
 
-use crate::TerminalBounds;
+use crate::terminal_bounds::TerminalBounds;
 
 #[derive(Clone, Copy)]
 enum MouseFormat {

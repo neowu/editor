@@ -8,7 +8,7 @@ use gpui::App;
 use gpui::Task;
 use path::rel_path::RelPath;
 
-use crate::WorktreeId;
+use crate::worktree_id::WorktreeId;
 
 /// The file associated with a buffer.
 pub trait File: Send + Sync + Any {

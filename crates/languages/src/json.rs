@@ -29,7 +29,7 @@ use serde_json::json;
 use task::RunnableTag;
 use task::SpawnInTerminal;
 
-use crate::LanguageDef;
+use crate::language_def::LanguageDef;
 use crate::npx;
 use crate::package_json::PackageJsonData;
 

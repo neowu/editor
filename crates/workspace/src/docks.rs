@@ -11,8 +11,6 @@ use ui::font;
 
 use super::Event;
 use super::Workspace;
-use super::WorkspaceMode;
-use super::hidden_by_zoom;
 use crate::dock::Dock;
 use crate::dock::DockPosition;
 use crate::dock::Panel;
@@ -20,6 +18,7 @@ use crate::dock::PanelHandle;
 use crate::dock::RESIZE_HANDLE_SIZE;
 use crate::persistence::model::DockData;
 use crate::persistence::model::DockStructure;
+use crate::workspace_mode::WorkspaceMode;
 
 /// The panel a dock-cycle press shows next, given which panels are enabled and
 /// which one is visible (`None` when the dock is hidden). `None` means close.
@@ -445,6 +444,11 @@ pub(super) fn adjust_open_docks_size_by_px(
     }
 }
 
+/// A dock is hidden when something other than that dock is zoomed.
+fn hidden_by_zoom(zoomed: bool, zoomed_position: Option<DockPosition>, position: DockPosition) -> bool {
+    zoomed && zoomed_position != Some(position)
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::px;
@@ -470,5 +474,16 @@ mod tests {
         assert_eq!(next_dock_cycle_panel(&[true, true, false], Some(1)), None);
         assert_eq!(next_dock_cycle_panel(&[false], None), None);
         assert_eq!(next_dock_cycle_panel(&[], None), None);
+    }
+
+    #[test]
+    fn hidden_by_zoom_works() {
+        use super::DockPosition;
+        use super::hidden_by_zoom;
+
+        assert!(!hidden_by_zoom(false, None, DockPosition::Bottom));
+        assert!(hidden_by_zoom(true, None, DockPosition::Bottom));
+        assert!(hidden_by_zoom(true, Some(DockPosition::Left), DockPosition::Bottom));
+        assert!(!hidden_by_zoom(true, Some(DockPosition::Bottom), DockPosition::Bottom));
     }
 }

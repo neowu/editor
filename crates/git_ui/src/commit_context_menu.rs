@@ -37,8 +37,8 @@ use workspace::ModalView;
 use workspace::Workspace;
 
 use crate::commit_view::CommitView;
-use crate::create_tag_at_commit;
-use crate::delete_tag;
+use crate::tag::create_tag_at_commit;
+use crate::tag::delete_tag;
 
 const COMMIT_TAG_LIST_WIDTH_IN_REMS: Rems = rems(10.);
 

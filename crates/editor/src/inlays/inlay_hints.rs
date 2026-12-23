@@ -44,19 +44,19 @@ use text::BufferId;
 use text::ToOffset as _;
 use text::ToPoint as _;
 
-use super::Inlay;
 use super::InlayId;
-use crate::DisplayPoint;
 use crate::Editor;
 use crate::EditorSnapshot;
-use crate::debounce_value;
 use crate::display_map::DisplayMap;
+use crate::display_map::DisplayPoint;
 use crate::display_map::DisplaySnapshot;
+use crate::display_map::Inlay;
 use crate::display_map::InlayHighlight;
 use crate::hover_links::TriggerPoint;
 use crate::hover_links::show_link_definition;
 use crate::hover_popover;
 use crate::hover_popover::InlayHover;
+use crate::inlays::debounce_value;
 
 #[derive(Debug)]
 pub(crate) struct HoveredInlayHintCommand {

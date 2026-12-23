@@ -19,7 +19,7 @@ use lsp::LanguageServerName;
 use rustc_hash::FxHashMap;
 use task::SpawnInTerminal;
 
-use crate::LanguageDef;
+use crate::language_def::LanguageDef;
 use crate::npx;
 
 struct BashContextProvider;

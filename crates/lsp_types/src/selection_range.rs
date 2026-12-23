@@ -1,8 +1,8 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::StaticTextDocumentRegistrationOptions;
-use crate::WorkDoneProgressOptions;
+use crate::registration::StaticTextDocumentRegistrationOptions;
+use crate::registration::WorkDoneProgressOptions;
 #[derive(Debug, Eq, PartialEq, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionRangeClientCapabilities {

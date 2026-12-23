@@ -2,7 +2,6 @@ use std::backtrace::Backtrace;
 use std::cell::RefCell;
 use std::env;
 use std::io;
-use std::io::IsTerminal as _;
 use std::panic;
 use std::path::Path;
 use std::process;
@@ -19,6 +18,7 @@ use ed::open_listener::OpenRequest;
 use ed::open_listener::RawOpenRequest;
 use ed::open_listener::derive_paths_with_position;
 use ed::open_listener::open_paths_with_positions;
+use ed::stdout_is_a_pty;
 use editor::Editor;
 use exception::Exception;
 use exception::exception;
@@ -434,10 +434,6 @@ fn init_paths() -> FxHashMap<io::ErrorKind, Vec<&'static Path>> {
             errors
         },
     )
-}
-
-fn stdout_is_a_pty() -> bool {
-    io::stdout().is_terminal()
 }
 
 #[derive(Parser, Debug)]

@@ -1,7 +1,7 @@
 //! Diagram types and the contract each one implements.
 
-use crate::Options;
 use crate::error::Error;
+use crate::options::Options;
 use crate::yaml::Value;
 
 mod architecture;

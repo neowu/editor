@@ -2,6 +2,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
+use gpui::Action;
 use gpui::AnyView;
 use gpui::App;
 use gpui::Context;
@@ -29,6 +30,8 @@ use ui::animation::DefaultAnimations as _;
 use ui::h_flex;
 use ui::v_flex;
 
+use crate::ACTIONS;
+use crate::Workspace;
 use crate::WorkspaceActions;
 
 const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(10);
@@ -252,5 +255,32 @@ impl Render for ToastLayer {
                 )
                 .animate_in(AnimationDirection::FromBottom, true),
         )
+    }
+}
+
+impl WorkspaceActions {
+    /// Handles `A` on every workspace. Handlers for the same action run in registration order,
+    /// before the workspace's own.
+    pub fn register_action<A: Action>(
+        &mut self,
+        callback: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + Send + Sync + 'static,
+    ) {
+        self.table.add(callback);
+    }
+
+    /// Handles `A` on a workspace only while `condition` holds for it. While it does not, the
+    /// action is unavailable there and its keystroke falls through.
+    pub fn register_action_if<A: Action>(
+        &mut self,
+        condition: fn(&Workspace, &App) -> bool,
+        callback: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + Send + Sync + 'static,
+    ) {
+        self.table.add_if(condition, callback);
+    }
+
+    /// Adds the workspace's own handlers and makes this the set every workspace uses.
+    pub fn install(mut self) {
+        Workspace::add_built_in_actions(&mut self.table);
+        assert!(ACTIONS.set(self).is_ok(), "workspace actions are installed once");
     }
 }

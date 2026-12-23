@@ -7,7 +7,7 @@ use std::ops::IndexMut;
 use serde::Deserialize;
 use serde::Serialize;
 
-use super::Row;
+use super::row::Row;
 use crate::index::Line;
 
 /// Maximum number of buffered lines outside of the grid for performance optimization.

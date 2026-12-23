@@ -13,7 +13,7 @@ use lsp::LanguageServerBinary;
 use lsp::LanguageServerName;
 use rustc_hash::FxHashMap;
 
-use crate::LanguageDef;
+use crate::language_def::LanguageDef;
 
 struct TerraformLspAdapter;
 

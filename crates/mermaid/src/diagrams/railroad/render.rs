@@ -4,8 +4,8 @@
 use super::common::fold;
 use super::types::RailroadModel;
 use super::types::RailroadNode;
-use crate::Options;
 use crate::diagrams::Rendered;
+use crate::options::Options;
 use crate::svg::builder::esc;
 use crate::svg::builder::esc_text;
 use crate::svg::builder::label_svg;

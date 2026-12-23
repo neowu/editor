@@ -1,16 +1,9 @@
 //! Every icon the app draws, one const per SVG under `assets/icons`. Only the ones some code names end up in the
 //! binary; `cargo lint` reports a const nothing uses, and a test here reports an SVG without a const.
 
-use std::fmt;
-use std::hash::Hash;
-use std::hash::Hasher;
+mod svg_icon;
 
-/// An SVG compiled into the binary, identified by its path under `assets/`.
-#[derive(Clone, Copy)]
-pub struct SvgIcon {
-    path: &'static str,
-    svg: &'static [u8],
-}
+pub use svg_icon::SvgIcon;
 
 /// Embeds `assets/icons/<name>.svg` once, in a `static`, so every copy of the const shares the same bytes.
 macro_rules! icon {
@@ -20,38 +13,6 @@ macro_rules! icon {
             *include_bytes!(concat!("../../../assets/icons/", $name, ".svg"));
         SvgIcon { path: concat!("icons/", $name, ".svg"), svg: &SVG }
     }};
-}
-
-impl SvgIcon {
-    /// The icon's path under `assets/`, which identifies it.
-    pub const fn path(self) -> &'static str {
-        self.path
-    }
-
-    pub const fn svg(self) -> &'static [u8] {
-        self.svg
-    }
-}
-
-// Identity is the path; comparing the bytes would be slower for the same answer.
-impl PartialEq for SvgIcon {
-    fn eq(&self, other: &Self) -> bool {
-        self.path == other.path
-    }
-}
-
-impl Eq for SvgIcon {}
-
-impl Hash for SvgIcon {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.path.hash(state);
-    }
-}
-
-impl fmt::Debug for SvgIcon {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.path)
-    }
 }
 
 pub const ARROW_CIRCLE: SvgIcon = icon!("arrow_circle");
@@ -155,7 +116,7 @@ pub const X_CIRCLE: SvgIcon = icon!("x_circle");
 
 /// File and folder icons for panels, tabs and pickers (`file_icons` crate).
 pub mod file {
-    use super::SvgIcon;
+    use crate::svg_icon::SvgIcon;
 
     pub const ASTRO: SvgIcon = icon!("file_icons/astro");
     pub const AUDIO: SvgIcon = icon!("file_icons/audio");
@@ -241,7 +202,7 @@ pub mod file {
 
 /// Silhouettes that knock out the background under an icon decoration, emulating a stroke.
 pub mod knockout {
-    use super::SvgIcon;
+    use crate::svg_icon::SvgIcon;
 
     pub const DOT_BG: SvgIcon = icon!("knockouts/dot_bg");
     pub const DOT_FG: SvgIcon = icon!("knockouts/dot_fg");

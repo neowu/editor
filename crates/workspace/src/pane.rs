@@ -159,6 +159,10 @@ use crate::toolbar::Toolbar;
 
 pub(super) mod preview;
 
+/// GPUI clips children to rectangles only, so the card's content is inset just enough
+/// (inset >= radius * (1 - 1/sqrt 2)) for square child corners to stay inside the rounded edge.
+const CARD_INSET: Pixels = px(3.);
+
 /// Builds the item of an opened path in the pane that will hold it.
 pub(crate) type WorkspaceItemBuilder =
     Box<dyn FnOnce(&mut Pane, &mut Window, &mut Context<Pane>) -> Box<dyn ItemHandle>>;
@@ -2392,14 +2396,14 @@ impl Pane {
     /// The floating card: rounded, card-coloured, with square content corners kept inside.
     fn card_style<E: Styled>() -> impl FnOnce(E) -> E + use<E> {
         let bg = theme::theme().colors().editor_background;
-        move |el| el.rounded(crate::CARD_RADIUS).bg(bg).p(crate::CARD_INSET)
+        move |el| el.rounded(crate::CARD_RADIUS).bg(bg).p(CARD_INSET)
     }
 
     /// A card-coloured ring in the `CARD_INSET` padding, rounded concentric with the card, trims
     /// content painted into corners; it covers them as `CARD_INSET >= radius * (1 - 1/sqrt 2)`.
     fn card_corner_mask_style<E: Styled>(colors: &ThemeColors) -> impl FnOnce(E) -> E + use<E> {
         let bg = colors.editor_background;
-        move |el| el.absolute().inset_0().rounded(crate::CARD_RADIUS).border(crate::CARD_INSET).border_color(bg)
+        move |el| el.absolute().inset_0().rounded(crate::CARD_RADIUS).border(CARD_INSET).border_color(bg)
     }
 
     fn render_tab_bar(&mut self, window: &mut Window, cx: &mut Context<Pane>) -> AnyElement {
@@ -3571,6 +3575,7 @@ mod tests {
     use gpui::px;
     use theme::built_in;
 
+    use super::CARD_INSET;
     use super::EmptyPaneHints;
     use super::NavHistory;
     use super::Pane;
@@ -3591,7 +3596,7 @@ mod tests {
     fn card_inset_covers_square_content_corners() {
         // The mask ring (outer radius CARD_RADIUS) must reach the content's square corner,
         // (CARD_RADIUS - CARD_INSET) * sqrt 2 from the shared curve centre.
-        let inner = f32::from(crate::CARD_RADIUS - crate::CARD_INSET);
+        let inner = f32::from(crate::CARD_RADIUS - CARD_INSET);
         assert!(inner * SQRT_2 <= f32::from(crate::CARD_RADIUS));
     }
 
@@ -3602,8 +3607,8 @@ mod tests {
 
         assert_eq!(style.border_color, Some(colors.editor_background));
         assert_eq!(style.background, None);
-        assert_eq!(style.border_widths.top, Some(crate::CARD_INSET.into()));
-        assert_eq!(style.border_widths.left, Some(crate::CARD_INSET.into()));
+        assert_eq!(style.border_widths.top, Some(CARD_INSET.into()));
+        assert_eq!(style.border_widths.left, Some(CARD_INSET.into()));
         assert_eq!(style.corner_radii.top_left, Some(crate::CARD_RADIUS.into()));
     }
 

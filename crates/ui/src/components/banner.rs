@@ -8,10 +8,10 @@ use gpui::Styled;
 use gpui::Window;
 use gpui::div;
 
-use crate::Color;
-use crate::Icon;
-use crate::IconSize;
-use crate::h_flex;
+use crate::components::icon::Icon;
+use crate::components::icon::IconSize;
+use crate::components::stack::h_flex;
+use crate::styles::Color;
 use crate::styles::Severity;
 
 /// Banners provide informative and brief messages without interrupting the user.

@@ -1632,6 +1632,10 @@ fn cached_minimum_contrast(
     *cache.entry((fg, bg)).or_insert_with(|| ensure_minimum_contrast(fg, bg, minimum_contrast))
 }
 
+pub(crate) struct ImeState {
+    pub(crate) marked_text: String,
+}
+
 #[cfg(test)]
 mod tests {
     use alacritty_terminal::index::Column;

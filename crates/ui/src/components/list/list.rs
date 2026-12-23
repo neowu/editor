@@ -8,11 +8,11 @@ use gpui::Styled as _;
 use gpui::Window;
 use smallvec::SmallVec;
 
-use crate::Color;
-use crate::DynamicSpacing;
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::v_flex;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::stack::v_flex;
+use crate::styles::Color;
+use crate::styles::DynamicSpacing;
 
 /// Vertical list that shows "No items" when it has no children.
 #[derive(IntoElement, Default)]

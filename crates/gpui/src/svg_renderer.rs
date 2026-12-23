@@ -19,14 +19,14 @@ use usvg::fontdb::Stretch;
 use usvg::fontdb::Style;
 use usvg::fontdb::Weight;
 
-use crate::DevicePixels;
-use crate::IsZero as _;
-use crate::Pixels;
-use crate::RenderImage;
-use crate::SharedString;
-use crate::Size;
-use crate::px;
-use crate::swap_rgba_pa_to_bgra;
+use crate::assets::RenderImage;
+use crate::color::swap_rgba_pa_to_bgra;
+use crate::geometry::DevicePixels;
+use crate::geometry::IsZero as _;
+use crate::geometry::Pixels;
+use crate::geometry::Size;
+use crate::geometry::px;
+use crate::shared_string::SharedString;
 
 const EMOJI_FONT_FAMILIES: &[&str] = &["Apple Color Emoji", ".AppleColorEmojiUI"];
 

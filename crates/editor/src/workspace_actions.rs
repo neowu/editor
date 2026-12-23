@@ -48,11 +48,11 @@ use super::EditorEvent;
 use super::JumpData;
 use super::MultibufferSelectionMode;
 use super::SelectionEffects;
-use crate::SemanticsProvider;
 use crate::display_map::DisplayRow;
 use crate::display_map::HighlightKey;
 use crate::scroll::Autoscroll;
 use crate::scroll::ScrollOffset;
+use crate::semantics_provider::SemanticsProvider;
 
 impl Editor {
     fn target_file_abs_path(&self, cx: &Context<Self>) -> Option<PathBuf> {

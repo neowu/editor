@@ -1,5 +1,8 @@
 use std::cell::RefCell;
+use std::sync::LazyLock;
 
+use actions::markdown::Copy;
+use actions::markdown::CopyAsMarkdown;
 use gpui::Div;
 use gpui::Element;
 use gpui::ElementId;
@@ -30,7 +33,6 @@ use ui::WithScrollbar as _;
 use ui::h_flex;
 
 use super::Alignment;
-use super::AnyDiv;
 use super::AnyElement;
 use super::App;
 use super::Arc;
@@ -38,10 +40,6 @@ use super::BlockQuoteKind;
 use super::Bounds;
 use super::Cell;
 use super::Checkbox;
-use super::CheckboxToggleCallback;
-use super::CodeBlock;
-use super::CodeBlockKind;
-use super::CodeBlockMetadata;
 use super::Context;
 use super::CopyButton;
 use super::CursorStyle;
@@ -52,40 +50,26 @@ use super::FocusHandle;
 use super::FontStyle;
 use super::FontWeight;
 use super::GlobalElementId;
-use super::HeadingLevelStyles;
 use super::Hitbox;
 use super::HitboxBehavior;
 use super::Hsla;
 use super::InputHandler;
 use super::KeyContext;
 use super::Markdown;
-use super::MarkdownElementBuilder;
-use super::MarkdownEvent;
-use super::MarkdownEventIndex;
-use super::MarkdownHighlights;
-use super::MarkdownStyle;
-use super::MarkdownTag;
 use super::MarkdownTagEnd;
-use super::MetadataCellStyle;
 use super::MouseButton;
 use super::MouseDownEvent;
 use super::MouseEvent;
 use super::MouseMoveEvent;
 use super::MouseUpEvent;
 use super::ParsedMarkdown;
-use super::ParsedMetadataBlock;
 use super::Pixels;
 use super::Point;
 use super::Range;
 use super::Rc;
-use super::RenderBlock;
-use super::RenderedMarkdown;
-use super::RenderedText;
 use super::ScrollAxes;
 use super::ScrollHandle;
 use super::Scrollbars;
-use super::SelectMode;
-use super::Selection;
 use super::SharedString;
 use super::StrikethroughStyle;
 use super::StyleRefinement;
@@ -93,8 +77,22 @@ use super::TextAlign;
 use super::TextStyleRefinement;
 use super::UTF16Selection;
 use super::Window;
+use super::builder::AnyDiv;
+use super::builder::CheckboxToggleCallback;
+use super::builder::MarkdownElementBuilder;
+use super::builder::MarkdownHighlights;
+use super::builder::MetadataCellStyle;
+use super::parser::CodeBlockKind;
+use super::parser::CodeBlockMetadata;
+use super::parser::MarkdownEvent;
+use super::parser::MarkdownTag;
+use super::parser::ParsedMetadataBlock;
 use super::point;
+use super::rendered_text::RenderedMarkdown;
+use super::rendered_text::RenderedText;
 use super::size;
+use super::style::HeadingLevelStyles;
+use super::style::MarkdownStyle;
 
 type UrlHoverCallback = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 type SourceClickCallback = Box<dyn Fn(usize, usize, &mut Window, &mut App) -> bool>;
@@ -1559,7 +1557,7 @@ impl Element for MarkdownElement {
         let markdown = self.renderer.markdown.clone();
         let text = self.list_state.is_none().then(|| Rc::clone(&layout.text));
         markdown.update(cx, |markdown, _| markdown.set_painted_text(text));
-        window.on_action_table(&markdown, &crate::ACTIONS, cx);
+        window.on_action_table(&markdown, &ACTIONS, cx);
 
         let was_hovering_clickable = Rc::new(Cell::new(false));
         self.paint_mouse_listeners(hitbox, &layout.text, &was_hovering_clickable, window, cx);
@@ -1756,6 +1754,129 @@ impl InputHandler for MarkdownInputHandler {
         false
     }
 }
+
+/// Attached by the element's paint.
+static ACTIONS: LazyLock<gpui::ActionTable<Markdown>> = LazyLock::new(|| {
+    let mut table = gpui::ActionTable::default();
+    table.add(|this: &mut Markdown, _: &Copy, window, cx| {
+        let text = this.painted_text.as_ref().map(|text| text.borrow().clone());
+        this.copy(text.as_ref(), window, cx);
+    });
+    table.add(|this: &mut Markdown, _: &CopyAsMarkdown, window, cx| this.copy_as_markdown(window, cx));
+    table
+});
+
+/// A fenced, closed code block, handed to [`MarkdownElement::render_code_block_with`].
+pub struct CodeBlock<'a> {
+    /// Source offset of the block's opening fence; stable across renders while
+    /// the block itself is unchanged.
+    pub source_offset: usize,
+    pub kind: &'a CodeBlockKind,
+    /// The block's contents, without the trailing newline.
+    pub contents: &'a str,
+}
+
+impl<'a> CodeBlock<'a> {
+    pub(crate) fn new(
+        source_offset: usize,
+        kind: &'a CodeBlockKind,
+        metadata: &CodeBlockMetadata,
+        source: &'a str,
+    ) -> Option<Self> {
+        metadata.is_fenced_closed.then(|| Self {
+            source_offset,
+            kind,
+            contents: source[metadata.content_range.clone()].trim_end_matches('\n'),
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+enum SelectMode {
+    #[default]
+    Character,
+    Word(Range<usize>),
+    Line(Range<usize>),
+    All,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Selection {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    reversed: bool,
+    pending: bool,
+    mode: SelectMode,
+}
+
+impl Selection {
+    fn set_head(&mut self, head: usize, rendered_text: &RenderedText) {
+        match &self.mode {
+            SelectMode::Character => {
+                if head < self.tail() {
+                    if !self.reversed {
+                        self.end = self.start;
+                        self.reversed = true;
+                    }
+                    self.start = head;
+                } else {
+                    if self.reversed {
+                        self.start = self.end;
+                        self.reversed = false;
+                    }
+                    self.end = head;
+                }
+            }
+            SelectMode::Word(original_range) | SelectMode::Line(original_range) => {
+                let head_range = if matches!(self.mode, SelectMode::Word(_)) {
+                    rendered_text.surrounding_word_range(head)
+                } else {
+                    rendered_text.surrounding_line_range(head)
+                };
+
+                if head < original_range.start {
+                    self.start = head_range.start;
+                    self.end = original_range.end;
+                    self.reversed = true;
+                } else if head >= original_range.end {
+                    self.start = original_range.start;
+                    self.end = head_range.end;
+                    self.reversed = false;
+                } else {
+                    self.start = original_range.start;
+                    self.end = original_range.end;
+                    self.reversed = false;
+                }
+            }
+            SelectMode::All => {
+                self.start = 0;
+                self.end = rendered_text.select_all_end();
+                self.reversed = false;
+            }
+        }
+    }
+
+    const fn tail(&self) -> usize {
+        if self.reversed { self.end } else { self.start }
+    }
+}
+
+/// A top-level block of the parse: the unit that virtualized rendering lays
+/// out, measures and caches.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RenderBlock {
+    pub(crate) events: Range<usize>,
+    pub(crate) source_range: Range<usize>,
+    /// Hash of everything the block's rendering depends on besides its source
+    /// offsets, so a reparse can tell which blocks changed.
+    pub(crate) hash: u64,
+    /// Whether a footnote definition precedes the block, so the footnote
+    /// separator was already drawn.
+    pub(crate) after_footnote_definition: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct MarkdownEventIndex(pub(crate) usize);
 
 #[cfg(test)]
 mod tests {

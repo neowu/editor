@@ -52,6 +52,7 @@ use gpui::list;
 use gpui::px;
 use gpui::uniform_list;
 use head::Head;
+use render::ElementContainer;
 use ui::Checkbox;
 use ui::Divider;
 use ui::DocumentationAside;
@@ -68,13 +69,8 @@ pub mod parts;
 mod render;
 mod shape;
 
-pub const DEFAULT_MODAL_WIDTH: Rems = Rems(34.0);
-const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(24.0);
-
-enum ElementContainer {
-    List(ListState),
-    UniformList(UniformListScrollHandle),
-}
+pub use render::PickerEditorPosition;
+pub use shape::DEFAULT_MODAL_WIDTH;
 
 pub enum Direction {
     Up,
@@ -121,15 +117,6 @@ pub struct Picker<D: PickerDelegate> {
     item_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     /// Shared by every picker with this delegate type.
     pub(crate) actions: &'static gpui::ActionTable<Self>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum PickerEditorPosition {
-    #[default]
-    /// Render the editor at the start of the picker. Usually the top.
-    Start,
-    /// Render the editor at the end of the picker. Usually the bottom.
-    End,
 }
 
 pub trait PickerDelegate: Sized + 'static {

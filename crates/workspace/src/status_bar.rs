@@ -18,8 +18,8 @@ use ui::Color;
 use ui::DynamicSpacing;
 use ui::h_flex;
 
-use crate::ItemHandle;
-use crate::Pane;
+use crate::item::ItemHandle;
+use crate::pane::Pane;
 
 pub trait StatusItemView: Render {
     /// Event callback that is triggered when the active pane item changes.

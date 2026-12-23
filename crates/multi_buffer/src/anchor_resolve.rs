@@ -15,22 +15,22 @@ use sum_tree::Dimensions;
 use text::BufferId;
 use text::ToOffset as _;
 
-use super::Anchor;
 use super::DiffTransform;
-use super::ExcerptAnchor;
 use super::ExcerptRange;
 use super::ExcerptSummary;
-use super::MBTextSummary;
-use super::MultiBufferDimension;
-use super::MultiBufferOffset;
-use super::MultiBufferOffsetUtf16;
 use super::MultiBufferSnapshot;
-use super::PathKey;
-use super::ToOffset;
-use super::ToPoint;
+use super::anchor::Anchor;
+use super::anchor::ExcerptAnchor;
 use super::dimension::ExcerptDimension;
 use super::dimension::ExcerptOffset;
+use super::dimension::MBTextSummary;
+use super::dimension::MultiBufferDimension;
+use super::dimension::MultiBufferOffset;
+use super::dimension::MultiBufferOffsetUtf16;
 use super::dimension::OutputDimension;
+use super::dimension::ToOffset;
+use super::dimension::ToPoint;
+use super::path_key::PathKey;
 
 impl MultiBufferSnapshot {
     fn summary_for_anchor<MBD>(&self, anchor: &Anchor) -> MBD

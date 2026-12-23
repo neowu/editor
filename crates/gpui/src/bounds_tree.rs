@@ -4,8 +4,8 @@ use std::ops::Add;
 use std::ops::Sub;
 use std::ptr::NonNull;
 
-use crate::Bounds;
-use crate::Half;
+use crate::geometry::Bounds;
+use crate::geometry::Half;
 
 /// Maximum children per internal node (R-tree style branching factor).
 /// Higher values = shorter tree = fewer cache misses, but more work per node.

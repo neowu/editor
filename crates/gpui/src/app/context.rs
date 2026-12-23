@@ -10,35 +10,35 @@ use futures::FutureExt as _;
 
 use super::App;
 // lint: expect(module_cycle) spawned futures get the async form of this context
-use super::AsyncWindowContext;
-use super::Entity;
-// lint: expect(module_cycle)
-use crate::AnyView;
-// lint: expect(module_cycle)
-use crate::AnyWindowHandle;
-use crate::AppContext;
+use super::async_context::AsyncWindowContext;
+use super::entity_map::Entity;
+use crate::app::AppContext;
+use crate::app::Effect;
+use crate::app::EventEmitter;
+use crate::app::Reservation;
 // lint: expect(module_cycle) spawned futures get the async form of this context
-use crate::AsyncApp;
-use crate::Effect;
-use crate::EntityId;
-use crate::EventEmitter;
+use crate::app::async_context::AsyncApp;
+use crate::app::entity_map::EntityId;
+use crate::app::entity_map::WeakEntity;
+use crate::executor::Task;
+use crate::global::Global;
+use crate::subscription::Subscription;
 // lint: expect(module_cycle)
-use crate::FocusHandle;
+use crate::view::AnyView;
 // lint: expect(module_cycle)
-use crate::FocusOutEvent;
+use crate::window::AnyWindowHandle;
 // lint: expect(module_cycle)
-use crate::Focusable;
-use crate::Global;
-use crate::Reservation;
-use crate::Subscription;
-use crate::Task;
-use crate::WeakEntity;
+use crate::window::FocusHandle;
 // lint: expect(module_cycle)
-use crate::WeakFocusHandle;
+use crate::window::FocusOutEvent;
 // lint: expect(module_cycle)
-use crate::Window;
+use crate::window::Focusable;
 // lint: expect(module_cycle)
-use crate::WindowHandle;
+use crate::window::WeakFocusHandle;
+// lint: expect(module_cycle)
+use crate::window::Window;
+// lint: expect(module_cycle)
+use crate::window::WindowHandle;
 
 /// The app context, with specialized behavior for the given entity.
 pub struct Context<'a, T> {

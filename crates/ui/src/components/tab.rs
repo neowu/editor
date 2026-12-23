@@ -19,8 +19,8 @@ use gpui::div;
 use gpui::px;
 use smallvec::SmallVec;
 
-use crate::DynamicSpacing;
-use crate::h_flex;
+use crate::components::stack::h_flex;
+use crate::styles::DynamicSpacing;
 use crate::traits::toggleable::Toggleable;
 
 const START_TAB_SLOT_SIZE: Pixels = px(12.);

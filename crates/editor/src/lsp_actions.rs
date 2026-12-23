@@ -1,8 +1,10 @@
 use std::any::TypeId;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use actions::editor::ConfirmRename;
 use actions::editor::Format;
@@ -31,6 +33,7 @@ use gpui::Window;
 use gpui::div;
 use gpui::px;
 use language::LanguageAwareStyling;
+use language::language_settings::INLAY_HINTS;
 use lsp_types::CodeActionKind;
 use multi_buffer::Anchor;
 use multi_buffer::AnchorRangeExt as _;
@@ -46,16 +49,13 @@ use text::OffsetRangeExt as _;
 use text::Selection;
 use workspace::Workspace;
 
-use super::CODE_ACTION_TIMEOUT;
 use super::Editor;
 use super::EditorEvent;
 use super::EditorStyle;
-use super::FORMAT_TIMEOUT;
 use super::FormatTarget;
 use super::RenameState;
 use super::RenameTarget;
 use super::SelectionEffects;
-use super::make_inlay_hints_style;
 use crate::ACTIVE_TABSTOP_OPACITY;
 use crate::TABSTOP_CORNER_RADIUS;
 use crate::display_map::Crease;
@@ -66,6 +66,10 @@ use crate::display_map::ToDisplayPoint as _;
 use crate::element::EditorElement;
 use crate::movement;
 use crate::scroll::Autoscroll;
+use crate::selection::AddSelectionsState;
+
+const CODE_ACTION_TIMEOUT: Duration = Duration::from_secs(5);
+const FORMAT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Width of the inline rename box: it hugs the name like a snippet tabstop, plus the
 /// border and room for the bar cursor at the end. Assumes a monospace buffer font.
@@ -621,6 +625,35 @@ impl Editor {
             project.cancel_language_server_work_for_buffers(buffers, cx);
         });
     }
+}
+
+pub(crate) fn make_inlay_hints_style() -> HighlightStyle {
+    let show_background = INLAY_HINTS.show_background;
+
+    let mut style = theme::theme().syntax().style_for_name("hint").unwrap_or_default();
+
+    if style.color.is_none() {
+        style.color = Some(theme::theme().status().hint);
+    }
+
+    if !show_background {
+        style.background_color = None;
+        return style;
+    }
+
+    if style.background_color.is_none() {
+        style.background_color = Some(theme::theme().status().hint_background);
+    }
+
+    style
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TransactionSelections {
+    pub(crate) undo: Arc<[Selection<Anchor>]>,
+    pub(crate) redo: Option<Arc<[Selection<Anchor>]>>,
+    pub(crate) undo_add_selections_state: Option<AddSelectionsState>,
+    pub(crate) redo_add_selections_state: Option<AddSelectionsState>,
 }
 
 #[cfg(test)]

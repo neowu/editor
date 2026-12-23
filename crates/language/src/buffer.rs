@@ -49,25 +49,25 @@ use text::Transaction;
 use text::TransactionId;
 use theme::SyntaxTheme;
 
-use crate::CharClassifier;
-use crate::CharKind;
-use crate::CharScopeContext;
-use crate::DiskState;
-use crate::File;
-use crate::Language;
-use crate::LanguageRegistry;
-use crate::LanguageScope;
-use crate::Outline;
-use crate::PLAIN_TEXT;
+use crate::char_classifier::CharClassifier;
+use crate::char_classifier::CharKind;
+use crate::char_classifier::CharScopeContext;
+use crate::definition::Language;
+use crate::definition::LanguageScope;
+use crate::definition::PLAIN_TEXT;
 use crate::diagnostic_set::DiagnosticEntry;
 use crate::diagnostic_set::DiagnosticEntryRef;
 use crate::diagnostic_set::DiagnosticSet;
+use crate::file::DiskState;
+use crate::file::File;
 use crate::highlight_map::HighlightId;
+use crate::language_registry::LanguageRegistry;
 use crate::language_settings::LanguageSettings;
 use crate::language_settings::all_language_settings;
 use crate::lexer_tokens;
 use crate::lexer_tokens::LexerTokens;
 use crate::lexer_tokens::Tokens;
+use crate::outline::Outline;
 use crate::outline::OutlineItem;
 use crate::test_code;
 use crate::text_diff::text_diff;
@@ -501,7 +501,7 @@ impl Buffer {
         let language = self.language.as_deref();
         let lexer_tokens = if let Some(name) = self.syntax_override {
             lexer::grammar(name).map(LexerTokens::for_grammar)
-        } else if let Some(tokens) = LexerTokens::for_language(language) {
+        } else if let Some(tokens) = LexerTokens::for_language(language.map(|language| &language.config.name)) {
             Some(tokens)
         } else {
             // `file_name` (not `path`) so a file opened as its own worktree root
@@ -2695,7 +2695,7 @@ mod tests {
             Arc::new(Language::new(LanguageConfig { name: LanguageName::new("Rust"), ..Default::default() }));
         let text = TextBuffer::new(BufferId::new(1).unwrap(), text);
         let mut buffer = Buffer::new(text, None, Capability::ReadWrite, Arc::new(LanguageSettings::fallback()));
-        buffer.lexer_tokens = LexerTokens::for_language(Some(&language));
+        buffer.lexer_tokens = LexerTokens::for_language(Some(&language.config.name));
         buffer.language = Some(language);
         buffer
     }

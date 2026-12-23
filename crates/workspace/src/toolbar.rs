@@ -16,7 +16,7 @@ use ui::DynamicSpacing;
 use ui::h_flex;
 use ui::v_flex;
 
-use crate::ItemHandle;
+use crate::item::ItemHandle;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ToolbarItemEvent {

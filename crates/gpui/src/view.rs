@@ -6,31 +6,31 @@ use std::ops::Range;
 use refineable::Refineable as _;
 use rustc_hash::FxHashSet;
 
-use crate::AnyElement;
-use crate::AnyEntity;
-use crate::AnyWeakEntity;
-use crate::App;
-use crate::AvailableSpace;
-use crate::Bounds;
-use crate::ContentMask;
-use crate::Element;
-use crate::ElementId;
-use crate::Entity;
-use crate::EntityId;
-use crate::GlobalElementId;
-use crate::IntoElement;
-use crate::LayoutId;
-use crate::PaintIndex;
-use crate::Pixels;
-use crate::PrepaintStateIndex;
-use crate::Render;
-use crate::RenderOnce;
-use crate::Size;
-use crate::Style;
-use crate::StyleRefinement;
-use crate::TextStyle;
-use crate::WeakEntity;
-use crate::Window;
+use crate::app::AnyEntity;
+use crate::app::AnyWeakEntity;
+use crate::app::App;
+use crate::app::Entity;
+use crate::app::EntityId;
+use crate::app::WeakEntity;
+use crate::element::AnyElement;
+use crate::element::Element;
+use crate::element::GlobalElementId;
+use crate::element::IntoElement;
+use crate::element::Render;
+use crate::element::RenderOnce;
+use crate::geometry::Bounds;
+use crate::geometry::ContentMask;
+use crate::geometry::Pixels;
+use crate::geometry::Size;
+use crate::style::Style;
+use crate::style::StyleRefinement;
+use crate::style::TextStyle;
+use crate::taffy::AvailableSpace;
+use crate::taffy::LayoutId;
+use crate::window::ElementId;
+use crate::window::PaintIndex;
+use crate::window::PrepaintStateIndex;
+use crate::window::Window;
 
 /// Type-erased view: an entity plus a render fn pointer, itself a [`View`] so it embeds via [`ViewElement`].
 #[derive(Clone, Debug)]
@@ -148,12 +148,12 @@ impl fmt::Debug for AnyWeakView {
 }
 
 mod any_view {
-    use crate::AnyElement;
-    use crate::AnyView;
-    use crate::App;
-    use crate::IntoElement as _;
-    use crate::Render;
-    use crate::Window;
+    use crate::app::App;
+    use crate::element::AnyElement;
+    use crate::element::IntoElement as _;
+    use crate::element::Render;
+    use crate::view::AnyView;
+    use crate::window::Window;
 
     pub(crate) fn render<V: 'static + Render>(view: &AnyView, window: &mut Window, cx: &mut App) -> AnyElement {
         let view = view.clone().downcast::<V>().expect("view type matches its render fn");

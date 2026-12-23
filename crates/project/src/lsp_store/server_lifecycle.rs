@@ -95,10 +95,10 @@ use super::diagnostics::DocumentDiagnosticsUpdate;
 use super::diagnostics::lsp_workspace_diagnostics_refresh;
 use super::file_watchers::RenamePathsWatchedForServer;
 use super::workspace_folder_uri;
-use crate::ProjectPath;
 use crate::environment::ProjectEnvironment;
 use crate::manifest_tree::LaunchDisposition;
 use crate::manifest_tree::ManifestQueryDelegate;
+use crate::project_path::ProjectPath;
 
 /// rust-analyzer's `experimental/serverStatus` health extension, handled for every server.
 struct ServerStatus(!);

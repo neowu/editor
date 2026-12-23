@@ -1,3 +1,6 @@
+use core::fmt::Debug;
+use std::cmp::PartialOrd;
+use std::f32::consts::GOLDEN_RATIO;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::iter;
@@ -10,45 +13,45 @@ use serde::Deserialize;
 use serde::Serialize;
 use taffy::style;
 
-use crate::AbsoluteLength;
-use crate::App;
-use crate::Background;
-use crate::BackgroundTag;
-use crate::BorderStyle;
-use crate::Bounds;
-use crate::ContentMask;
-use crate::Corners;
-use crate::CornersRefinement;
-use crate::CursorStyle;
-use crate::DefiniteLength;
-use crate::Edges;
-use crate::EdgesRefinement;
-use crate::Font;
-use crate::FontFeatures;
-use crate::FontStyle;
-use crate::FontWeight;
-use crate::GridLocation;
-use crate::Hsla;
-use crate::Length;
-use crate::Pixels;
-use crate::Point;
-use crate::PointRefinement;
-use crate::Rgba;
-use crate::SharedString;
-use crate::Size;
-use crate::SizeRefinement;
+use crate::app::App;
+use crate::color::Background;
+use crate::color::BackgroundTag;
+use crate::color::Hsla;
+use crate::color::Rgba;
+use crate::color::black;
+use crate::geometry::AbsoluteLength;
+use crate::geometry::Bounds;
+use crate::geometry::ContentMask;
+use crate::geometry::Corners;
+use crate::geometry::CornersRefinement;
+use crate::geometry::DefiniteLength;
+use crate::geometry::Edges;
+use crate::geometry::EdgesRefinement;
+use crate::geometry::GridLocation;
+use crate::geometry::Length;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::PointRefinement;
+use crate::geometry::Size;
+use crate::geometry::SizeRefinement;
+use crate::geometry::point;
+use crate::geometry::px;
+use crate::geometry::relative;
+use crate::geometry::rems;
+use crate::platform::CursorStyle;
+use crate::scene::BorderStyle;
+use crate::shared_string::SharedString;
 // lint: expect(module_cycle)
-use crate::Styled;
-use crate::TextRun;
+use crate::styled::Styled;
+use crate::text_system::Font;
+use crate::text_system::FontFeatures;
+use crate::text_system::FontStyle;
+use crate::text_system::FontWeight;
+use crate::text_system::TextRun;
 // lint: expect(module_cycle)
-use crate::Window;
-use crate::black;
-use crate::phi;
-use crate::point;
-use crate::px;
+use crate::window::Window;
 // lint: expect(module_cycle)
-use crate::quad;
-use crate::rems;
+use crate::window::quad;
 
 /// The minimum size of a column or row in a grid layout.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Serialize, Deserialize)]
@@ -998,4 +1001,9 @@ impl From<Position> for style::Position {
             Position::Absolute => Self::Absolute,
         }
     }
+}
+
+/// Returns the Golden Ratio, i.e. `~(1.0 + sqrt(5.0)) / 2.0`.
+const fn phi() -> DefiniteLength {
+    relative(GOLDEN_RATIO)
 }

@@ -41,12 +41,12 @@ use ui::utils::CARD_GAP;
 use ui::utils::TRAFFIC_LIGHT_PADDING;
 use ui::utils::window_drag_area;
 
-use crate::Pane;
 use crate::Workspace;
-use crate::WorkspaceMode;
 use crate::dock::Dock;
 use crate::item::ItemAttention;
+use crate::pane::Pane;
 use crate::pane::top_row_icon_button;
+use crate::workspace_mode::WorkspaceMode;
 
 /// `CARD_GAP`, the folder tab bar's 10px inset, then the start slot's 6px padding.
 const TAB_BAR_START_OFFSET: Pixels = px(24.);

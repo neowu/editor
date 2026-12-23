@@ -29,9 +29,9 @@ use rustc_hash::FxHashMap;
 use serde_json::json;
 use task::SpawnInTerminal;
 
-use crate::LanguageDef;
-use crate::leading_word;
-use crate::lines;
+use crate::language_def::LanguageDef;
+use crate::source_text::leading_word;
+use crate::source_text::lines;
 
 fn server_binary_arguments() -> Vec<OsString> {
     vec!["-mode=stdio".into()]

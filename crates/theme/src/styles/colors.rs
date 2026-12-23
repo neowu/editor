@@ -1,11 +1,11 @@
 use gpui::Hsla;
 use gpui::WindowBackgroundAppearance;
 
-use crate::AccentColors;
-use crate::CursorColors;
-use crate::StatusColors;
-use crate::SyntaxTheme;
-use crate::SystemColors;
+use crate::styles::accents::AccentColors;
+use crate::styles::cursor::CursorColors;
+use crate::styles::status::StatusColors;
+use crate::styles::system::SystemColors;
+use crate::syntax_theme::SyntaxTheme;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeColors {

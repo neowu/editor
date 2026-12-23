@@ -16,8 +16,8 @@ use gpui::px;
 use gpui::relative;
 use smallvec::SmallVec;
 
-use crate::Color;
 use crate::font;
+use crate::styles::Color;
 use crate::styles::StyledTypography as _;
 
 /// Sets the size of a label.

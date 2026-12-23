@@ -20,8 +20,8 @@ use project::ProjectPath;
 use rustc_hash::FxHashMap;
 use worktree::ProjectEntryId;
 
-use super::Pane;
 use super::Workspace;
+use super::pane::Pane;
 use crate::item::ItemHandle;
 use crate::item::ProjectItem;
 use crate::item::SerializableItem;

@@ -2,6 +2,9 @@ use gpui::Pixels;
 use gpui::Rems;
 use gpui::Window;
 
+pub const DEFAULT_MODAL_WIDTH: Rems = Rems(34.0);
+const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(24.0);
+
 /// Room kept free around a modal: it sits 5 rems from the top and stays clear
 /// of the bottom bar.
 const VERTICAL_CHROME: Rems = Rems(10.0);
@@ -19,7 +22,7 @@ pub(crate) struct Shape {
 
 impl Default for Shape {
     fn default() -> Self {
-        Self { width: crate::DEFAULT_MODAL_WIDTH, max_height: crate::DEFAULT_MODAL_MAX_HEIGHT, fixed_height: false }
+        Self { width: DEFAULT_MODAL_WIDTH, max_height: DEFAULT_MODAL_MAX_HEIGHT, fixed_height: false }
     }
 }
 
@@ -57,6 +60,8 @@ mod tests {
     use gpui::Rems;
     use gpui::px;
 
+    use super::DEFAULT_MODAL_MAX_HEIGHT;
+    use super::DEFAULT_MODAL_WIDTH;
     use super::Shape;
     use super::clamp_size;
 
@@ -78,8 +83,8 @@ mod tests {
     #[test]
     fn default_shape_uses_modal_defaults() {
         let shape = Shape::default();
-        assert_eq!(shape.width, crate::DEFAULT_MODAL_WIDTH);
-        assert_eq!(shape.max_height, crate::DEFAULT_MODAL_MAX_HEIGHT);
+        assert_eq!(shape.width, DEFAULT_MODAL_WIDTH);
+        assert_eq!(shape.max_height, DEFAULT_MODAL_MAX_HEIGHT);
         assert!(!shape.fixed_height);
     }
 

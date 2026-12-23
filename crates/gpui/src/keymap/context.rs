@@ -4,7 +4,7 @@ use std::fmt;
 use exception::Exception;
 use exception::exception;
 
-use crate::SharedString;
+use crate::shared_string::SharedString;
 
 /// The identifiers and key-value pairs a keymap context predicate is matched against at one element.
 #[derive(Clone, Default, Eq, PartialEq, Hash)]

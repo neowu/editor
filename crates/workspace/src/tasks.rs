@@ -1,12 +1,17 @@
+use std::process::ExitStatus;
+
+use exception::Exception;
+use gpui::App;
 use gpui::AppContext as _;
 use gpui::AsyncWindowContext;
 use gpui::Context;
+use gpui::Task;
 use gpui::Window;
 use task::SpawnInTerminal;
 
-use crate::Toast;
 use crate::Workspace;
 use crate::notifications::NotificationId;
+use crate::notifications::Toast;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledTaskResult {
@@ -88,4 +93,13 @@ impl Workspace {
             self.scheduled_tasks.push(task);
         }
     }
+}
+
+pub trait TerminalProvider {
+    fn spawn(
+        &self,
+        task: SpawnInTerminal,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Option<Result<ExitStatus, Exception>>>;
 }

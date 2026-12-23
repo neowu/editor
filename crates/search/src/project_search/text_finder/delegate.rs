@@ -82,12 +82,12 @@ use workspace::Workspace;
 use workspace::pane::Pane;
 
 use super::SearchMatch;
-use crate::ProjectSearchView;
-use crate::SearchOption;
-use crate::SearchOptions;
-use crate::highlight_query_as_regex;
 use crate::project_search::ActiveSettings;
 use crate::project_search::ProjectSearch;
+use crate::project_search::ProjectSearchView;
+use crate::search_bar::highlight_query_as_regex;
+use crate::search_options::SearchOption;
+use crate::search_options::SearchOptions;
 
 pub(super) struct Delegate {
     pub(crate) project_search_view: Entity<ProjectSearchView>,

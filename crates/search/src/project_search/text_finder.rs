@@ -35,8 +35,8 @@ use workspace::Workspace;
 use workspace::WorkspaceActions;
 use workspace::searchable::SeedQuery;
 
-use crate::ProjectSearchView;
 use crate::project_search;
+use crate::project_search::ProjectSearchView;
 use crate::project_search::QuerySeed;
 use crate::project_search::text_finder::delegate::PopulateProjectSearch;
 

@@ -3,6 +3,7 @@ use std::cell::Cell;
 use std::cmp;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::iter;
 use std::mem;
 use std::ops::Range;
@@ -39,6 +40,7 @@ use gpui::IntoElement;
 use gpui::IsZero as _;
 use gpui::MeasureState;
 use gpui::Pixels;
+use gpui::Rems;
 use gpui::ShapedLine;
 use gpui::SharedString;
 use gpui::Size;
@@ -46,22 +48,22 @@ use gpui::Style;
 use gpui::TextAlign;
 use gpui::TextRun;
 use gpui::TextStyleRefinement;
+use gpui::WeakFocusHandle;
 use gpui::Window;
 use gpui::fill;
 use gpui::point;
 use gpui::px;
 use gpui::relative;
+use gpui::rems;
 use gpui::size;
 use gpui::solid_background;
 use gpui::underline_y_offset;
 use gutter::Gutter;
-use gutter::mark_active_rows;
 use language::IndentGuideSettings;
 use language::LanguageAwareStyling;
 use language::language_settings::WHITESPACE_SPACE;
 use language::language_settings::WHITESPACE_TAB;
 use line::LineFragment;
-use line::PointDiagnostic;
 use minimap::MinimapLayout;
 use multi_buffer::Anchor;
 use multi_buffer::MultiBufferOffset;
@@ -70,26 +72,16 @@ use multi_buffer::RowInfo;
 use multi_buffer::ToPoint as _;
 use rustc_hash::FxHashMap;
 use scrollbar::EditorScrollbars;
-use scrollbar::ScrollbarLayout;
 use scrollbar::ScrollbarLayoutInformation;
 use smallvec::SmallVec;
 use sum_tree::Bias;
 use text::BufferId;
 use theme::CursorColors;
 use ui::utils::merge_highlight_backgrounds;
-use workspace::item::Item as _;
+use workspace::Item as _;
 use workspace::item::ItemBufferKind;
 
 use crate::ACTIVE_TABSTOP_OPACITY;
-use crate::BlockId;
-use crate::ConflictsOurs;
-use crate::ConflictsOursMarker;
-use crate::ConflictsOuter;
-use crate::ConflictsTheirs;
-use crate::ConflictsTheirsMarker;
-use crate::DisplayDiffHunk;
-use crate::DisplayPoint;
-use crate::DisplayRow;
 use crate::Editor;
 use crate::EditorMode;
 use crate::EditorSnapshot;
@@ -104,13 +96,16 @@ use crate::Selection;
 use crate::SoftWrap;
 use crate::TABSTOP_CORNER_RADIUS;
 use crate::code_context_menus::CodeActionsMenu;
-use crate::column_pixels;
 use crate::display_map::Block;
+use crate::display_map::BlockId;
 use crate::display_map::BlockStyle;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
 use crate::display_map::DisplaySnapshot;
 use crate::display_map::EditorMargins;
 use crate::display_map::PointForPosition;
 use crate::display_map::ToDisplayPoint as _;
+use crate::git::DisplayDiffHunk;
 use crate::scroll::ScrollOffset;
 use crate::scroll::ScrollPixelOffset;
 
@@ -137,6 +132,11 @@ pub(crate) use line::LineWithInvisibles;
 pub(crate) use line_cache::LineCache;
 pub(crate) use minimap::MinimapInputs;
 pub(crate) use minimap::MinimapRefresh;
+
+const BUFFER_HEADER_PADDING: Rems = rems(0.25);
+/// Gap between a line's end and its inline diagnostic, in columns.
+const INLINE_DIAGNOSTICS_PADDING_COLUMNS: f32 = 4.0;
+pub(crate) const MINIMAP_FONT_SIZE: AbsoluteLength = AbsoluteLength::Pixels(px(2.));
 
 /// Determines what kinds of highlights should be applied to a lines background.
 #[derive(Clone, Copy, Default)]
@@ -2882,6 +2882,42 @@ pub(crate) struct BlockLayout {
     header_line: Option<DisplayRow>,
 }
 
+pub struct ConflictsOuter(!);
+
+pub struct ConflictsOurs(!);
+
+pub struct ConflictsTheirs(!);
+
+pub struct ConflictsOursMarker(!);
+
+pub struct ConflictsTheirsMarker(!);
+
+/// Copy-file-location button shown when hovering a gutter row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GutterHoverButton {
+    display_row: DisplayRow,
+    /// There's a small debounce between hovering over the line and showing the button.
+    /// We don't want to show it when moving the mouse from editor to e.g. project panel.
+    is_active: bool,
+}
+
+pub(crate) struct FocusedBlock {
+    id: BlockId,
+    focus_handle: WeakFocusHandle,
+}
+
+fn column_pixels(style: &EditorStyle, column: usize, window: &Window) -> Pixels {
+    let font_size = style.text.font_size.to_pixels(window.rem_size());
+    let layout = window.text_system().shape_line(
+        SharedString::from(" ".repeat(column)),
+        font_size,
+        &[TextRun { len: column, font: style.text.font(), color: Hsla::default(), ..Default::default() }],
+        None,
+    );
+
+    layout.width
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2891,7 +2927,7 @@ mod tests {
     use super::DisplayRow;
     use super::EditorElement;
     use super::ScrollbarLayoutInformation;
-    use super::mark_active_rows;
+    use super::cursor::mark_active_rows;
     use super::placeholder_rows;
     use super::point;
     use super::px;

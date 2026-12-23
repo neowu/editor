@@ -91,7 +91,6 @@ use workspace::searchable::SeedQuery;
 use workspace::searchable::SelectSearchOptions;
 use worktree::File;
 
-use crate::Autoscroll;
 use crate::Capability;
 use crate::Editor;
 use crate::EditorEvent;
@@ -102,6 +101,7 @@ use crate::SelectionEffects;
 use crate::display_map::HighlightKey;
 use crate::display_map::ToDisplayPoint as _;
 use crate::persistence::SerializedEditor;
+use crate::scroll::Autoscroll;
 use crate::scroll::ScrollAnchor;
 use crate::scroll::ScrollOffset;
 

@@ -3,11 +3,10 @@ use std::iter::Cloned;
 use std::mem;
 use std::ops::Add;
 use std::ops::AddAssign;
+use std::ops::Range;
 use std::ops::Sub;
 use std::slice::Iter;
 use std::vec::IntoIter;
-
-use crate::Edit;
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Patch<T>(Vec<Edit<T>>);
@@ -245,5 +244,33 @@ impl<'a, T: Clone> IntoIterator for &'a mut Patch<T> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter().cloned()
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Edit<D> {
+    pub old: Range<D>,
+    pub new: Range<D>,
+}
+
+impl<D> Edit<D>
+where
+    D: PartialEq,
+{
+    fn is_empty(&self) -> bool {
+        self.old.start == self.old.end && self.new.start == self.new.end
+    }
+}
+
+impl<D, DDelta> Edit<D>
+where
+    D: Sub<D, Output = DDelta> + Copy,
+{
+    pub fn old_len(&self) -> DDelta {
+        self.old.end - self.old.start
+    }
+
+    pub fn new_len(&self) -> DDelta {
+        self.new.end - self.new.start
     }
 }

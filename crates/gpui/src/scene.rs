@@ -10,22 +10,22 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::AtlasTextureId;
-use crate::AtlasTile;
-use crate::Background;
-use crate::Bounds;
-use crate::ContentMask;
-use crate::Corners;
-use crate::Edges;
-use crate::Hsla;
-use crate::Pixels;
-use crate::Point;
-use crate::Radians;
-use crate::ScaledPixels;
-use crate::Size;
-// lint: expect(module_cycle)
-use crate::Transformation;
 use crate::bounds_tree::BoundsTree;
+use crate::color::Background;
+use crate::color::Hsla;
+// lint: expect(module_cycle)
+use crate::elements::Transformation;
+use crate::geometry::Bounds;
+use crate::geometry::ContentMask;
+use crate::geometry::Corners;
+use crate::geometry::Edges;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::Radians;
+use crate::geometry::ScaledPixels;
+use crate::geometry::Size;
+use crate::platform::AtlasTextureId;
+use crate::platform::AtlasTile;
 
 pub(crate) type DrawOrder = u32;
 
@@ -1162,7 +1162,7 @@ mod tests {
         let mut scene = Scene::default();
         scene.insert_primitive(sprite(0., true));
         let mut turned = sprite(8., true);
-        turned.transformation = TransformationMatrix::unit().rotate(crate::Radians(1.));
+        turned.transformation = TransformationMatrix::unit().rotate(crate::geometry::Radians(1.));
         scene.insert_primitive(turned);
         assert!(scene.record(0).is_some_and(|recording| !recording.moves_with_bounds));
         scene.insert_animated_sprite(sprite(4., true), spin());

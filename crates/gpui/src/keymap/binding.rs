@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use smallvec::SmallVec;
 
-use crate::Action;
-use crate::AsKeystroke;
-use crate::InvalidKeystrokeError;
-use crate::KeyBindingContextPredicate;
-use crate::KeybindingKeystroke;
-use crate::Keystroke;
+use crate::action::Action;
+use crate::keymap::context::KeyBindingContextPredicate;
+use crate::platform::AsKeystroke;
+use crate::platform::InvalidKeystrokeError;
+use crate::platform::KeybindingKeystroke;
+use crate::platform::Keystroke;
 
 /// A keybinding and its associated metadata, from the keymap.
 pub struct KeyBinding {

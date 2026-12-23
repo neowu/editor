@@ -999,7 +999,7 @@ pub(crate) struct Highlights<'a> {
 }
 
 #[derive(Default, Debug, Clone, Copy)]
-pub(crate) struct HighlightStyles {
+struct HighlightStyles {
     inlay_hint: Option<HighlightStyle>,
 }
 

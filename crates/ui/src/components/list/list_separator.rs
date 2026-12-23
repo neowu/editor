@@ -5,7 +5,7 @@ use gpui::Styled as _;
 use gpui::Window;
 use gpui::div;
 
-use crate::DynamicSpacing;
+use crate::styles::DynamicSpacing;
 
 #[derive(IntoElement)]
 pub(crate) struct ListSeparator;

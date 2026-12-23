@@ -19,16 +19,16 @@ use gpui::Styled as _;
 use gpui::Window;
 use gpui::div;
 
-use crate::Color;
-use crate::KeyBinding;
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::LabelSize;
-use crate::StyledExt as _;
+use crate::components::keybinding::KeyBinding;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::label::LabelSize;
+use crate::components::stack::h_flex;
+use crate::components::stack::v_flex;
 use crate::font;
-use crate::h_flex;
+use crate::styles::Color;
 use crate::styles::StyledTypography as _;
-use crate::v_flex;
+use crate::traits::styled_ext::StyledExt as _;
 
 pub struct Tooltip {
     title: Title,

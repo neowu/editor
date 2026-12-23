@@ -21,17 +21,17 @@ use smallvec::SmallVec;
 use sum_tree::Bias;
 use unicase::UniCase;
 
-use crate::BinaryStatus;
 use crate::CachedLspAdapter;
-use crate::ContextProvider;
-use crate::File;
-use crate::Language;
-use crate::LanguageConfig;
-use crate::LanguageName;
 use crate::LspAdapter;
-use crate::ManifestName;
-use crate::PLAIN_TEXT;
+use crate::definition::Language;
+use crate::definition::PLAIN_TEXT;
+use crate::file::File;
+use crate::language_config::LanguageConfig;
+use crate::language_name::LanguageName;
 use crate::language_settings::all_language_settings;
+use crate::manifest::ManifestName;
+use crate::server_status::BinaryStatus;
+use crate::task_context::ContextProvider;
 
 type UserFileTypes = FxHashMap<Arc<str>, (GlobSet, Vec<String>)>;
 

@@ -1,8 +1,10 @@
 use std::slice;
+use std::time::Duration;
 
 use actions::editor::GoToDiagnostic;
 use actions::editor::GoToPreviousDiagnostic;
 use actions::editor::ToggleDiagnostics;
+use gpui::AppContext as _;
 use multi_buffer::Anchor;
 use multi_buffer::MultiBufferOffset;
 use multi_buffer::MultiBufferSnapshot;
@@ -11,22 +13,17 @@ use multi_buffer::ToPoint as _;
 use workspace::searchable::Direction;
 
 use super::App;
-use super::AppContext as _;
 use super::Arc;
-use super::BlockProperties;
 use super::BufferId;
 use super::Context;
-use super::CustomBlockId;
 use super::Debug;
 use super::DiagnosticEntryRef;
 use super::Editor;
 use super::EditorSnapshot;
 use super::Entity;
 use super::FxHashSet;
-use super::INLINE_DIAGNOSTICS_DEBOUNCE;
 use super::LanguageRegistry;
 use super::LspDataKind;
-use super::PULL_DIAGNOSTICS_DEBOUNCE;
 use super::Point;
 use super::Range;
 use super::Selection;
@@ -35,7 +32,12 @@ use super::SharedString;
 use super::Task;
 use super::WeakEntity;
 use super::Window;
+use super::display_map::BlockProperties;
+use super::display_map::CustomBlockId;
 use super::mem;
+
+const INLINE_DIAGNOSTICS_DEBOUNCE: Duration = Duration::from_millis(150);
+const PULL_DIAGNOSTICS_DEBOUNCE: Duration = Duration::from_millis(50);
 
 pub trait DiagnosticRenderer {
     fn render_group(

@@ -28,7 +28,7 @@ use gpui::px;
 
 use super::table_row::IntoTableRow as _;
 use super::table_row::TableRow;
-use crate::h_flex;
+use crate::components::stack::h_flex;
 
 const RESIZE_COLUMN_WIDTH: f32 = 8.0;
 const RESIZE_DIVIDER_WIDTH: f32 = 1.0;

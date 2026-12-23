@@ -15,17 +15,17 @@ use rustc_hash::FxBuildHasher;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::LineWrapper;
-use crate::FontId;
-use crate::GlyphId;
-use crate::Pixels;
+use super::line_wrapper::LineWrapper;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::Size;
+use crate::geometry::point;
+use crate::geometry::px;
 // lint: expect(module_cycle)
-use crate::PlatformTextSystem;
-use crate::Point;
-use crate::SharedString;
-use crate::Size;
-use crate::point;
-use crate::px;
+use crate::platform::PlatformTextSystem;
+use crate::shared_string::SharedString;
+use crate::text_system::FontId;
+use crate::text_system::GlyphId;
 
 /// A laid out and styled line of text.
 #[derive(Default, Debug)]

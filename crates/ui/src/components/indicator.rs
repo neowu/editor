@@ -8,8 +8,8 @@ use gpui::Styled as _;
 use gpui::Window;
 use gpui::div;
 
-use crate::Color;
-use crate::Icon;
+use crate::components::icon::Icon;
+use crate::styles::Color;
 
 #[derive(IntoElement)]
 pub struct Indicator {

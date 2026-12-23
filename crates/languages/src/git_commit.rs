@@ -5,7 +5,7 @@ use language::language_settings::LanguageSettings;
 use language::language_settings::WordsCompletionMode;
 use rustc_hash::FxHashMap;
 
-use crate::LanguageDef;
+use crate::language_def::LanguageDef;
 
 /// Settings for Git Commit.
 pub(crate) fn settings() -> LanguageSettings {

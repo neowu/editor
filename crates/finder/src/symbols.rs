@@ -26,7 +26,7 @@ use picker::Picker;
 use picker::PickerDelegate;
 use project::Project;
 use project::Symbol;
-use project::lsp_store::SymbolLocation;
+use project::SymbolLocation;
 use sum_tree::Bias;
 use ui::Color;
 use ui::Label;

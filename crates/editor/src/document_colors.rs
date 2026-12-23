@@ -19,10 +19,10 @@ use sum_tree::Bias;
 use text::BufferId;
 
 use crate::Editor;
-use crate::InlaySplice;
 use crate::LSP_REQUEST_DEBOUNCE_TIMEOUT;
 use crate::LspDataKind;
 use crate::display_map::Inlay;
+use crate::inlays::InlaySplice;
 
 #[derive(Debug)]
 pub(super) struct LspColorData {

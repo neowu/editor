@@ -5,15 +5,15 @@ use super::Arc;
 use super::Context;
 use super::Editor;
 use super::EditorStyle;
-use super::HighlightKey;
-// lint: expect(module_cycle)
-use super::LineCache;
 use super::Pixels;
 use super::Point;
 use super::SmallVec;
 use super::SoftWrap;
 use super::TextStyleRefinement;
 use super::Window;
+use super::display_map::HighlightKey;
+// lint: expect(module_cycle)
+use super::element::LineCache;
 use super::smallvec;
 
 impl Editor {

@@ -11,11 +11,11 @@ use gpui::RenderOnce;
 use gpui::SharedString;
 use gpui::Window;
 
-use crate::ButtonCommon as _;
-use crate::Color;
-use crate::IconButton;
-use crate::IconSize;
-use crate::Tooltip;
+use crate::components::button::button_like::ButtonCommon as _;
+use crate::components::button::icon_button::IconButton;
+use crate::components::icon::IconSize;
+use crate::components::tooltip::Tooltip;
+use crate::styles::Color;
 use crate::traits::clickable::Clickable as _;
 use crate::traits::disableable::Disableable as _;
 use crate::traits::visible_on_hover::VisibleOnHover as _;

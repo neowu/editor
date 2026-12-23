@@ -18,7 +18,7 @@ use ui::IconSize;
 
 use super::GitPanel;
 use super::RemoteOperationChanged;
-use super::RemoteOperationKind;
+use crate::remote_button::RemoteOperationKind;
 use crate::remote_output;
 use crate::remote_output::RemoteAction;
 use crate::remote_output::SuccessMessage;

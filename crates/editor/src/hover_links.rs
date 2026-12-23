@@ -31,15 +31,15 @@ use text::OffsetRangeExt as _;
 use text::ToOffset as _;
 use workspace::pane::NavigationEntry;
 
-use crate::DisplayPoint;
 use crate::Editor;
 use crate::EditorSnapshot;
 use crate::GotoDefinitionKind;
-use crate::HighlightKey;
 use crate::Navigated;
-use crate::PointForPosition;
 use crate::SelectPhase;
+use crate::display_map::DisplayPoint;
+use crate::display_map::HighlightKey;
 use crate::display_map::InlayHighlight;
+use crate::display_map::PointForPosition;
 
 #[derive(Debug)]
 pub(crate) struct HoveredLinkState {

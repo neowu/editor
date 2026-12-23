@@ -26,14 +26,14 @@ use ui::h_flex;
 use ui::utils::CARD_GAP;
 
 use crate::Event;
-use crate::NavHistory;
-use crate::Pane;
-use crate::PaneRenderContext;
-use crate::PaneSearchBarCallbacks;
 use crate::Workspace;
-use crate::WorkspaceMode;
 use crate::dock::SIDEBAR_MIN_WIDTH;
 use crate::pane;
+use crate::pane::NavHistory;
+use crate::pane::Pane;
+use crate::pane::PaneSearchBarCallbacks;
+use crate::pane_group::PaneRenderContext;
+use crate::workspace_mode::WorkspaceMode;
 
 pub(crate) const GIT_HISTORY_SIDEBAR_WIDTH: Pixels = px(320.);
 

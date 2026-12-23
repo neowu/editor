@@ -19,12 +19,9 @@ use std::vec;
 
 use capabilities::applicable_lsp_command_capabilities_for_buffer;
 use capabilities::completion_trigger_characters_for_buffer;
-use capabilities::document_selector_context_for_language;
-use capabilities::document_selector_matches;
 use capabilities::lsp_command_allowed_for_buffer;
 use capabilities::text_document_capabilities_for_buffer;
 use clock::Global;
-use diagnostics::lsp_workspace_diagnostics_refresh;
 use exception::Exception;
 use exception::exception;
 use file_watchers::LanguageServerWatchedPaths;
@@ -123,26 +120,27 @@ use self::document_colors::DocumentColorData;
 use self::document_links::DocumentLinksData;
 use self::document_symbols::DocumentSymbolsData;
 use self::inlay_hints::BufferInlayHints;
-use crate::Hover;
-use crate::InlayHint;
-use crate::InlayId;
-use crate::LocationLink;
-use crate::ManifestProvidersStore;
-use crate::ProjectPath;
-use crate::ProjectTransaction;
-use crate::ResolveState;
-use crate::Symbol;
 use crate::buffer_store::BufferStore;
 use crate::buffer_store::BufferStoreEvent;
+use crate::buffer_store::ProjectTransaction;
 use crate::environment::ProjectEnvironment;
+use crate::lsp_data::Hover;
+use crate::lsp_data::InlayHint;
+use crate::lsp_data::InlayId;
+use crate::lsp_data::LocationLink;
+use crate::lsp_data::ResolveState;
+use crate::lsp_data::Symbol;
+use crate::lsp_data::SymbolLocation;
 use crate::lsp_store;
 use crate::lsp_store::folding_ranges::FoldingRangeData;
 use crate::lsp_store::semantic_tokens::SemanticTokenConfig;
 use crate::lsp_store::semantic_tokens::SemanticTokensData;
 use crate::manifest_tree::LanguageServerTree;
 use crate::manifest_tree::LanguageServerTreeNode;
+use crate::manifest_tree::ManifestProvidersStore;
 use crate::manifest_tree::ManifestQueryDelegate;
 use crate::manifest_tree::ManifestTree;
+use crate::project_path::ProjectPath;
 use crate::worktree_store::WorktreeStore;
 use crate::worktree_store::WorktreeStoreEvent;
 
@@ -168,7 +166,6 @@ mod semantic_tokens;
 mod server_lifecycle;
 mod workspace_edit;
 
-pub use completions::CompletionDocumentation;
 pub use diagnostics::DiagnosticSummary;
 pub(crate) use diagnostics::WorkspaceRefreshTask;
 pub use document_links::BufferDocumentLinks;
@@ -1004,21 +1001,6 @@ struct CoreSymbol {
     kind: language::SymbolKind,
     range: Range<Unclipped<PointUtf16>>,
     container_name: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SymbolLocation {
-    InProject(ProjectPath),
-    OutsideProject { abs_path: Arc<Path> },
-}
-
-impl SymbolLocation {
-    fn file_name(&self) -> Option<&str> {
-        match self {
-            Self::InProject(path) => path.path.file_name(),
-            Self::OutsideProject { abs_path, .. } => abs_path.file_name()?.to_str(),
-        }
-    }
 }
 
 impl LspStore {

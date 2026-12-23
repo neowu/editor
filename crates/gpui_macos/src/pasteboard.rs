@@ -22,7 +22,7 @@ use crate::ns::NSUInteger;
 use crate::ns::array_iter;
 use crate::ns::id;
 use crate::ns::nil;
-use crate::ns_string;
+use crate::ns::ns_string;
 
 pub(crate) struct Pasteboard {
     inner: Retained<AnyObject>,

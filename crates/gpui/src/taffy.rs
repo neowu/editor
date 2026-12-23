@@ -25,24 +25,24 @@ use taffy::style::Dimension;
 use taffy::style::LengthPercentage;
 use taffy::tree::NodeId;
 
-use crate::AbsoluteLength;
-use crate::App;
-use crate::Bounds;
-use crate::DefiniteLength;
-use crate::Edges;
-use crate::GridTemplate;
-use crate::Length;
-use crate::Pixels;
-use crate::Point;
-use crate::Size;
-use crate::Style;
-// lint: expect(module_cycle)
-use crate::Window;
-use crate::size;
+use crate::app::App;
+use crate::geometry::AbsoluteLength;
+use crate::geometry::Bounds;
+use crate::geometry::DefiniteLength;
+use crate::geometry::Edges;
+use crate::geometry::Length;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::Size;
+use crate::geometry::size;
+use crate::style::GridTemplate;
+use crate::style::Style;
 use crate::util::ceil_to_device_pixel;
 use crate::util::round_half_toward_zero;
 use crate::util::round_stroke_to_device_pixel;
 use crate::util::round_to_device_pixel;
+// lint: expect(module_cycle)
+use crate::window::Window;
 
 #[rustfmt::skip]
 pub(crate) type MeasureFn =

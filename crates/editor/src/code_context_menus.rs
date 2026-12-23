@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::cmp;
 use std::cmp::Reverse;
 use std::cmp::min;
 use std::collections::HashMap;
@@ -59,11 +60,14 @@ use ordered_float::OrderedFloat;
 use project::CodeAction;
 use project::Completion;
 use project::CompletionDisplayOptions;
+use project::CompletionDocumentation;
 use project::CompletionGroup;
 use project::CompletionSource;
-use project::lsp_store::CompletionDocumentation;
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use task::SpawnInTerminal;
+use theme::CursorColors;
+use theme::SyntaxTheme;
 use ui::Color;
 use ui::Divider;
 use ui::IconSize;
@@ -78,18 +82,14 @@ use ui::Tooltip;
 use ui::h_flex;
 use ui::rems_from_px;
 
-use crate::CodeActionProvider;
-use crate::CompletionId;
-use crate::CompletionProvider;
-use crate::DisplayRow;
 use crate::Editor;
 use crate::EditorStyle;
-use crate::ResolvedTasks;
+use crate::display_map::DisplayRow;
 use crate::hover_popover::hover_markdown_style;
 use crate::hover_popover::open_markdown_url;
-// lint: expect(module_cycle)
-use crate::split_words;
-use crate::styled_runs_for_code_label;
+use crate::runnables::ResolvedTasks;
+use crate::semantics_provider::CodeActionProvider;
+use crate::semantics_provider::CompletionProvider;
 
 const MENU_ASIDE_X_PADDING: Pixels = px(16.);
 const COMPLETION_MENU_MIN_WIDTH: Pixels = px(280.);
@@ -1304,7 +1304,6 @@ impl CompletionsMenu {
             let is_snippet = completion.is_snippet_kind();
             let query_start_doesnt_match_split_words = !is_snippet
                 && query_start_lower.is_some_and(|query_char| {
-                    // lint: expect(module_cycle)
                     !split_words(&string_match.string)
                         .any(|word| word.chars().next().and_then(|c| c.to_lowercase().next()) == Some(query_char))
                 });
@@ -1844,6 +1843,70 @@ fn wrapped_usize_outward_from(
             None
         }
     })
+}
+
+fn split_words(text: &str) -> impl Iterator<Item = &str> + '_ {
+    let mut prev_index = 0;
+    let mut prev_codepoint: Option<char> = None;
+    text.char_indices().chain([(text.len(), '\0')]).filter_map(move |(index, codepoint)| {
+        let prev_codepoint = prev_codepoint.replace(codepoint)?;
+        let is_boundary = index == text.len()
+            || !prev_codepoint.is_uppercase() && codepoint.is_uppercase()
+            || !prev_codepoint.is_alphanumeric() && codepoint.is_alphanumeric();
+        is_boundary.then(|| {
+            let chunk = &text[prev_index..index];
+            prev_index = index;
+            chunk
+        })
+    })
+}
+
+pub(crate) type CompletionId = usize;
+
+pub fn styled_runs_for_code_label<'a>(
+    label: &'a CodeLabel,
+    syntax_theme: &'a SyntaxTheme,
+    cursor_colors: &'a CursorColors,
+) -> impl 'a + Iterator<Item = (Range<usize>, HighlightStyle)> {
+    let fade_out = HighlightStyle { fade_out: Some(0.35), ..Default::default() };
+
+    let desc_start = label.filter_range.end;
+    let fade_run =
+        (label.runs.is_empty() && desc_start < label.text.len()).then_some((desc_start..label.text.len(), fade_out));
+
+    let mut prev_end = label.filter_range.end;
+    fade_run.into_iter().chain(label.runs.iter().enumerate().flat_map(move |(ix, (range, highlight_id))| {
+        let style = if *highlight_id == language::HighlightId::TABSTOP_INSERT_ID {
+            HighlightStyle { color: Some(cursor_colors.cursor), ..Default::default() }
+        } else if *highlight_id == language::HighlightId::TABSTOP_REPLACE_ID {
+            HighlightStyle { background_color: Some(cursor_colors.selection), ..Default::default() }
+        } else if let Some(style) = syntax_theme.get(*highlight_id).copied() {
+            style
+        } else {
+            return SmallVec::default();
+        };
+
+        let mut runs = SmallVec::<[(Range<usize>, HighlightStyle); 3]>::new();
+        let muted_style = style.highlight(fade_out);
+        if range.start >= label.filter_range.end {
+            if range.start > prev_end {
+                runs.push((prev_end..range.start, fade_out));
+            }
+            runs.push((range.clone(), muted_style));
+        } else if range.end <= label.filter_range.end {
+            runs.push((range.clone(), style));
+        } else {
+            runs.push((range.start..label.filter_range.end, style));
+            runs.push((label.filter_range.end..range.end, muted_style));
+        }
+        prev_end = cmp::max(prev_end, range.end);
+
+        if ix + 1 == label.runs.len() && label.text.len() > prev_end {
+            runs.push((prev_end..label.text.len(), fade_out));
+        }
+
+        runs
+    }))
 }
 
 #[cfg(test)]

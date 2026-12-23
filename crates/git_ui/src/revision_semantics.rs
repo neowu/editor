@@ -31,11 +31,11 @@ use project::Project;
 use project::ProjectPath;
 use project::ProjectTransaction;
 use project::Symbol;
+use project::SymbolLocation;
 use project::git_store::Repository;
 use project::lsp_store::BufferSemanticTokens;
 use project::lsp_store::CacheInlayHints;
 use project::lsp_store::OpenLspBufferHandle;
-use project::lsp_store::SymbolLocation;
 use rope::Point;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
@@ -466,7 +466,7 @@ mod tests {
     use language::WorktreeId;
     use path::rel_path::RelPath;
     use project::ProjectPath;
-    use project::lsp_store::SymbolLocation;
+    use project::SymbolLocation;
     use rope::Point;
 
     use super::exact_symbol_matches;

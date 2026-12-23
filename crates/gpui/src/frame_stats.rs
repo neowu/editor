@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 // lint: expect(module_cycle)
-use crate::Window;
+use crate::window::Window;
 
 /// Frame timings collected since [`Window::reset_frame_stats`].
 #[derive(Clone, Debug, Default)]

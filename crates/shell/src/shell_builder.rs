@@ -1,6 +1,6 @@
-use crate::Shell;
-use crate::ShellKind;
-use crate::get_system_shell;
+use crate::shell_kind::Shell;
+use crate::shell_kind::ShellKind;
+use crate::shell_kind::get_system_shell;
 
 /// ShellBuilder is used to turn a user-requested task into a
 /// program that can be executed by the shell.

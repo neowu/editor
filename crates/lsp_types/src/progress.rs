@@ -1,7 +1,9 @@
+use std::fmt::Debug;
+
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::NumberOrString;
+use crate::base::NumberOrString;
 
 pub type ProgressToken = NumberOrString;
 
@@ -80,4 +82,12 @@ pub enum WorkDoneProgress {
     Begin(WorkDoneProgressBegin),
     Report(WorkDoneProgressReport),
     End(WorkDoneProgressEnd),
+}
+
+/// A parameter literal used to pass a partial result token.
+#[derive(Debug, Eq, PartialEq, Default, Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialResultParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial_result_token: Option<ProgressToken>,
 }

@@ -239,7 +239,7 @@ mod sticky_items {
     use super::SmallVec;
     use super::Window;
     use super::compute_indent_guides;
-    use crate::StickyItemsDecoration;
+    use crate::components::sticky_items::StickyItemsDecoration;
 
     impl StickyItemsDecoration for IndentGuides {
         fn compute(

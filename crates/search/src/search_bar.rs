@@ -126,3 +126,14 @@ pub(crate) fn render_text_input(
 
     EditorElement::new(editor, editor_style)
 }
+
+/// Highlights a search query editor with the regex grammar while regex
+/// mode is on.
+pub(crate) fn highlight_query_as_regex(query_editor: &Entity<Editor>, regex: bool, cx: &mut App) {
+    let Some(query_buffer) = query_editor.read(cx).buffer().read(cx).as_singleton() else {
+        return;
+    };
+    query_buffer.update(cx, |query_buffer, cx| {
+        query_buffer.set_syntax(regex.then_some("regex"), cx);
+    });
+}

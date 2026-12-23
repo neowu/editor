@@ -23,21 +23,21 @@ use serde::Serialize;
 use smallvec::SmallVec;
 use smallvec::smallvec;
 
-use crate::Bounds;
-use crate::DevicePixels;
-use crate::Hsla;
-use crate::Pixels;
+use crate::color::Hsla;
+use crate::geometry::Bounds;
+use crate::geometry::DevicePixels;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::Size;
+use crate::geometry::point;
+use crate::geometry::px;
 // lint: expect(module_cycle)
-use crate::PlatformTextSystem;
-use crate::Point;
-use crate::SharedString;
-use crate::Size;
+use crate::platform::PlatformTextSystem;
+use crate::shared_string::SharedString;
 // lint: expect(module_cycle)
-use crate::StrikethroughStyle;
+use crate::style::StrikethroughStyle;
 // lint: expect(module_cycle)
-use crate::UnderlineStyle;
-use crate::point;
-use crate::px;
+use crate::style::UnderlineStyle;
 
 mod font_features;
 mod line;

@@ -8,15 +8,15 @@ use multi_buffer::Anchor;
 use rope::Point;
 use sum_tree::Bias;
 
-use crate::DisplayPoint;
-use crate::DisplayRow;
 use crate::Editor;
 use crate::EditorMode;
-// lint: expect(module_cycle)
-use crate::LineWithInvisibles;
 use crate::RowExt as _;
 use crate::SelectionEffects;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
 use crate::display_map::ToDisplayPoint as _;
+// lint: expect(module_cycle)
+use crate::element::LineWithInvisibles;
 use crate::scroll::ScrollOffset;
 use crate::scroll::WasScrolled;
 

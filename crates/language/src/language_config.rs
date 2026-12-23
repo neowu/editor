@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde::Serializer;
 use serde::de;
 
-use crate::LanguageName;
+use crate::language_name::LanguageName;
 use crate::language_settings::SemanticTokenRule;
 
 /// Top-level configuration for a language, typically loaded from a `config.toml`

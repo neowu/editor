@@ -28,13 +28,13 @@ use slotmap::SecondaryMap;
 use slotmap::SlotMap;
 
 // lint: expect(module_cycle) an entity is updated through its context
-use super::Context;
-use crate::App;
-use crate::AppContext;
-use crate::VisualContext;
-// lint: expect(module_cycle)
-use crate::Window;
+use super::context::Context;
+use crate::app::App;
+use crate::app::AppContext;
+use crate::app::VisualContext;
 use crate::util::atomic_incr_if_not_zero;
+// lint: expect(module_cycle)
+use crate::window::Window;
 
 slotmap::new_key_type! {
     /// A unique identifier for a entity across the application.

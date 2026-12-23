@@ -1,13 +1,13 @@
 use std::ops::Range;
 
-use crate::App;
-use crate::Bounds;
-use crate::Context;
-use crate::Entity;
-use crate::InputHandler;
-use crate::Pixels;
-use crate::UTF16Selection;
-use crate::Window;
+use crate::app::App;
+use crate::app::Context;
+use crate::app::Entity;
+use crate::geometry::Bounds;
+use crate::geometry::Pixels;
+use crate::platform::InputHandler;
+use crate::platform::UTF16Selection;
+use crate::window::Window;
 
 /// View-side text input; wrap in [`ElementInputHandler<V>`] and assign via [`Window::handle_input`] during paint.
 /// Method semantics follow [`InputHandler`].

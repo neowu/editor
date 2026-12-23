@@ -8,10 +8,10 @@ use image::Delay;
 use image::Frame;
 use smallvec::SmallVec;
 
-use crate::DevicePixels;
-use crate::Pixels;
-use crate::Size;
-use crate::size;
+use crate::geometry::DevicePixels;
+use crate::geometry::Pixels;
+use crate::geometry::Size;
+use crate::geometry::size;
 
 /// A unique identifier for the image cache.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]

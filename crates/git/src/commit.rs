@@ -7,8 +7,8 @@ use gpui::SharedString;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
-use crate::Oid;
 use crate::binary::GitBinary;
+use crate::oid::Oid;
 use crate::status::StatusCode;
 
 #[derive(Clone, Debug, Default)]

@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::collections::hash_map;
 use std::mem;
 use std::path::PathBuf;
-use std::process::ExitStatus;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -82,7 +81,7 @@ use dock::PanelButtons;
 use exception::Exception;
 use exception::exception;
 use futures::channel::oneshot;
-use gpui::Action;
+use gpui::Action as _;
 use gpui::ActionTable;
 use gpui::AnyView;
 use gpui::AnyWeakView;
@@ -138,7 +137,6 @@ use project::ProjectPath;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use status_bar::StatusBar;
-use task::SpawnInTerminal;
 use ui::font;
 use ui::h_flex;
 use ui::utils::TRAFFIC_LIGHT_POSITION;
@@ -188,6 +186,7 @@ pub mod tasks;
 mod toast_layer;
 mod toolbar;
 mod workspace_error;
+mod workspace_mode;
 
 pub use dock::Panel;
 pub use item::Item;
@@ -203,8 +202,13 @@ pub(crate) use modal_layer::ModalLayer;
 pub use modal_layer::ModalView;
 pub use modal_layer::deregister_reopenable_picker;
 pub use modal_layer::register_reopenable_picker;
+pub use navigation_history::MAX_RECENT_SELECTIONS;
+pub use notifications::Toast;
+pub use open::CloseIntent;
+pub use open::OpenMode;
 pub use open::OpenOptions;
 pub use open::OpenResult;
+pub use open::OpenVisible;
 pub use open::WorkspaceMatching;
 pub use open::open_new;
 pub use open::open_paths;
@@ -214,7 +218,6 @@ pub use pane::DraggedTab;
 pub use pane::ItemNavHistory;
 pub use pane::NavHistory;
 pub use pane::NavigationEntry;
-pub(crate) use pane::NavigationMode;
 pub use pane::Pane;
 pub use pane::PaneSearchBarCallbacks;
 pub use pane::SelectedEntry;
@@ -225,8 +228,6 @@ pub use pane::preview::PreviewProvider;
 pub use pane::render_tab_bar_pane_buttons;
 pub(crate) use pane::set_editor_tab_bar_buttons;
 pub use pane::top_row_icon_button;
-pub(crate) use pane_group::Member;
-pub(crate) use pane_group::PaneAxis;
 pub use pane_group::PaneGroup;
 pub use pane_group::PaneRenderContext;
 pub use pane_management::move_active_item;
@@ -244,6 +245,7 @@ pub use serialization::last_opened_workspace_location;
 pub use serialization::restore_workspace;
 pub use status_bar::StatusItemView;
 pub use status_bar::status_item_color;
+pub use tasks::TerminalProvider;
 pub use toast_layer::ToastAction;
 pub(crate) use toast_layer::ToastLayer;
 pub use toast_layer::ToastView;
@@ -251,19 +253,14 @@ pub use toolbar::Toolbar;
 pub use toolbar::ToolbarItemEvent;
 pub use toolbar::ToolbarItemLocation;
 pub use toolbar::ToolbarItemView;
+pub use workspace_mode::WorkspaceMode;
 
 pub use crate::mode::TerminalModeDelegate;
 pub use crate::mode::set_terminal_mode_delegate;
 
 const SERIALIZATION_THROTTLE_TIME: Duration = Duration::from_millis(200);
-pub const MAX_RECENT_SELECTIONS: usize = 20;
-
 /// Corner radius of the floating pane cards.
 pub const CARD_RADIUS: Pixels = px(10.);
-/// GPUI clips children to rectangles only, so the card's content is inset just enough
-/// (inset >= radius * (1 - 1/sqrt 2)) for square child corners to stay inside the rounded edge.
-const CARD_INSET: Pixels = px(3.);
-
 const WINDOW_TITLE_SEPARATOR: &str = " — ";
 /// The macOS window corner radius, which the window's coloured border follows.
 const WINDOW_CORNER_RADIUS: Pixels = px(16.);
@@ -276,61 +273,7 @@ fn window_title(project_name: &str, file_name: Option<&str>) -> String {
     }
 }
 
-pub trait TerminalProvider {
-    fn spawn(
-        &self,
-        task: SpawnInTerminal,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Task<Option<Result<ExitStatus, Exception>>>;
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CloseIntent {
-    /// Quit the program entirely.
-    Quit,
-    /// Close a window.
-    CloseWindow,
-    /// Replace the workspace in an existing window.
-    ReplaceWindow,
-}
-
 type ToastOnClick = Arc<dyn Fn(&mut Window, &mut App)>;
-
-#[derive(Clone)]
-pub struct Toast {
-    id: NotificationId,
-    message: Cow<'static, str>,
-    autohide: bool,
-    on_click: Option<(Cow<'static, str>, ToastOnClick)>,
-}
-
-impl Toast {
-    pub fn new<I: Into<Cow<'static, str>>>(id: NotificationId, message: I) -> Self {
-        Toast { id, message: message.into(), on_click: None, autohide: false }
-    }
-
-    pub const fn autohide(mut self) -> Self {
-        self.autohide = true;
-        self
-    }
-
-    /// Adds a button labelled `label` that runs `on_click`.
-    pub fn on_click(
-        mut self,
-        label: impl Into<Cow<'static, str>>,
-        on_click: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some((label.into(), Arc::new(on_click)));
-        self
-    }
-}
-
-impl PartialEq for Toast {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.message == other.message && self.on_click.is_some() == other.on_click.is_some()
-    }
-}
 
 pub fn init(workspace_actions: &mut WorkspaceActions, cx: &mut App) {
     toast_layer::init(workspace_actions);
@@ -372,37 +315,6 @@ pub struct PreviousWorkspaceState {
     pub focused_dock: Option<DockPosition>,
 }
 
-/// What fills the window below the title bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WorkspaceMode {
-    /// Docks and center panes.
-    #[default]
-    Editor,
-    /// Only the git history pane (git graph and commit tabs).
-    GitHistory,
-    /// Only terminal panes.
-    Terminal,
-}
-
-impl WorkspaceMode {
-    /// Buffers outside the project (commit revisions) stay in the history pane.
-    pub fn opens_in_history_pane(self, is_project_file: bool) -> bool {
-        self == WorkspaceMode::GitHistory && !is_project_file
-    }
-
-    /// Whether this mode shows the docks. Dock actions are ignored in modes
-    /// without them, rather than acting on hidden docks or switching modes.
-    pub const fn has_docks(self) -> bool {
-        matches!(self, WorkspaceMode::Editor)
-    }
-
-    /// Whether the finder searches files and symbols here; they belong to
-    /// Editor mode, so in the other modes it only lists commands.
-    pub const fn has_finder(self) -> bool {
-        matches!(self, WorkspaceMode::Editor)
-    }
-}
-
 /// Whether the status bar is drawn: only in Editor mode, and not while
 /// something is zoomed there. Git History mode has no use for it.
 const fn status_bar_shown(mode: WorkspaceMode, zoomed: bool) -> bool {
@@ -441,20 +353,6 @@ pub enum Event {
     WorktreeCreationChanged,
 }
 
-/// Controls which types of items should be made visible in the project panel
-/// when opened.
-#[derive(Debug, Clone)]
-pub enum OpenVisible {
-    /// Make all opened items visible (both files and directories).
-    All,
-    /// Don't make any opened items visible.
-    None,
-    /// Only make opened files visible, not directories.
-    OnlyFiles,
-    /// Only make opened directories visible, not files.
-    OnlyDirectories,
-}
-
 type PromptForNewPath = Box<
     dyn Fn(
         &mut Workspace,
@@ -482,33 +380,6 @@ pub struct WorkspaceActions {
 }
 
 static ACTIONS: OnceLock<WorkspaceActions> = OnceLock::new();
-
-impl WorkspaceActions {
-    /// Handles `A` on every workspace. Handlers for the same action run in registration order,
-    /// before the workspace's own.
-    pub fn register_action<A: Action>(
-        &mut self,
-        callback: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + Send + Sync + 'static,
-    ) {
-        self.table.add(callback);
-    }
-
-    /// Handles `A` on a workspace only while `condition` holds for it. While it does not, the
-    /// action is unavailable there and its keystroke falls through.
-    pub fn register_action_if<A: Action>(
-        &mut self,
-        condition: fn(&Workspace, &App) -> bool,
-        callback: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + Send + Sync + 'static,
-    ) {
-        self.table.add_if(condition, callback);
-    }
-
-    /// Adds the workspace's own handlers and makes this the set every workspace uses.
-    pub fn install(mut self) {
-        Workspace::add_built_in_actions(&mut self.table);
-        assert!(ACTIONS.set(self).is_ok(), "workspace actions are installed once");
-    }
-}
 
 /// A window's project state, central panes, docks and status bar; the default context for
 /// window-wide actions.
@@ -590,15 +461,6 @@ pub struct Workspace {
 }
 
 impl EventEmitter<Event> for Workspace {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OpenMode {
-    /// Open the workspace in a new window.
-    NewWindow,
-    /// Replace the requesting window's workspace.
-    #[default]
-    Activate,
-}
 
 impl Workspace {
     #[expect(clippy::needless_pass_by_value, reason = "gpui handles are passed by value")]
@@ -2434,10 +2296,6 @@ fn window_bounds_or_fill(visible: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
     visible.unwrap_or_else(|| Bounds::new(Point::default(), DEFAULT_WINDOW_SIZE))
 }
 
-fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
-    cx.windows().into_iter().filter_map(|window| window.downcast::<Workspace>()).collect()
-}
-
 pub async fn prepare_windows_to_quit(workspace_windows: &[WindowHandle<Workspace>], cx: &mut AsyncApp) -> bool {
     // If the user cancels any save prompt, then keep the app open.
     let mut prepared_windows = Vec::new();
@@ -2536,26 +2394,10 @@ pub(crate) fn restored_active_pane<T>(active: Option<T>, zoomed: Option<T>) -> O
     zoomed.or(active)
 }
 
-/// A dock is hidden when something other than that dock is zoomed.
-fn hidden_by_zoom(zoomed: bool, zoomed_position: Option<DockPosition>, position: DockPosition) -> bool {
-    zoomed && zoomed_position != Some(position)
-}
-
 #[cfg(test)]
 mod tests {
-    use actions::mode::Editor;
-    use actions::mode::GitHistory;
 
     use super::WorkspaceMode;
-
-    #[test]
-    fn mode_action_names() {
-        use gpui::Action as _;
-
-        // The built-in keymap binds `cmd-1` / `cmd-2` by these names.
-        assert_eq!(Editor.name(), "mode::Editor");
-        assert_eq!(GitHistory.name(), "mode::GitHistory");
-    }
 
     #[test]
     fn restored_active_pane_works() {
@@ -2565,17 +2407,6 @@ mod tests {
         assert_eq!(restored_active_pane(Some(1), Some(2)), Some(2));
         assert_eq!(restored_active_pane(None, Some(2)), Some(2));
         assert_eq!(restored_active_pane::<i32>(None, None), None);
-    }
-
-    #[test]
-    fn hidden_by_zoom_works() {
-        use super::DockPosition;
-        use super::hidden_by_zoom;
-
-        assert!(!hidden_by_zoom(false, None, DockPosition::Bottom));
-        assert!(hidden_by_zoom(true, None, DockPosition::Bottom));
-        assert!(hidden_by_zoom(true, Some(DockPosition::Left), DockPosition::Bottom));
-        assert!(!hidden_by_zoom(true, Some(DockPosition::Bottom), DockPosition::Bottom));
     }
 
     #[test]
@@ -2608,26 +2439,5 @@ mod tests {
         let visible = Bounds::new(point(px(0.), px(25.)), size(px(800.), px(575.)));
         assert_eq!(super::window_bounds_or_fill(Some(visible)), visible);
         assert_eq!(super::window_bounds_or_fill(None).size, DEFAULT_WINDOW_SIZE);
-    }
-
-    #[test]
-    fn opens_in_history_pane() {
-        assert!(WorkspaceMode::GitHistory.opens_in_history_pane(false));
-        assert!(!WorkspaceMode::GitHistory.opens_in_history_pane(true));
-        assert!(!WorkspaceMode::Editor.opens_in_history_pane(false));
-        assert!(!WorkspaceMode::Editor.opens_in_history_pane(true));
-    }
-
-    #[test]
-    fn has_finder() {
-        assert!(WorkspaceMode::Editor.has_finder());
-        assert!(!WorkspaceMode::GitHistory.has_finder());
-        assert!(!WorkspaceMode::Terminal.has_finder());
-    }
-
-    #[test]
-    fn has_docks() {
-        assert!(WorkspaceMode::Editor.has_docks());
-        assert!(!WorkspaceMode::GitHistory.has_docks());
     }
 }

@@ -8,10 +8,10 @@ use imara_diff::InternedInput;
 use imara_diff::Token;
 use imara_diff::sources::lines;
 
-use crate::CharClassifier;
-use crate::CharKind;
-use crate::CharScopeContext;
-use crate::LanguageScope;
+use crate::char_classifier::CharClassifier;
+use crate::char_classifier::CharKind;
+use crate::char_classifier::CharScopeContext;
+use crate::definition::LanguageScope;
 
 const MAX_WORD_DIFF_LEN: usize = 512;
 const MAX_WORD_DIFF_LINE_COUNT: usize = 8;

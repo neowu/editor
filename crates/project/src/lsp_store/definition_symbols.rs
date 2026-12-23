@@ -14,11 +14,11 @@ use sum_tree::Bias;
 use text::Anchor;
 use text::ToOffset as _;
 
-use crate::LocationLink;
-use crate::ProjectPath;
-use crate::Symbol;
+use crate::lsp_data::LocationLink;
+use crate::lsp_data::Symbol;
+use crate::lsp_data::SymbolLocation;
 use crate::lsp_store::LspStore;
-use crate::lsp_store::SymbolLocation;
+use crate::project_path::ProjectPath;
 
 /// What to look up when a server opting into
 /// [`language::LspAdapter::definition_symbol_label`] finds no definition.

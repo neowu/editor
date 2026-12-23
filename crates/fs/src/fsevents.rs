@@ -19,7 +19,7 @@ use exception::exception;
 use objc2_core_foundation::CFArray;
 use objc2_core_foundation::CFString;
 
-use crate::PathEventKind;
+use crate::path_event::PathEventKind;
 
 // kFSEventStreamEventFlag*
 pub(crate) const MUST_SCAN_SUBDIRS: u32 = 0x1;

@@ -26,11 +26,11 @@ use text::Anchor;
 use text::BufferSnapshot;
 use text::ToOffset as _;
 
-use crate::InlayHint;
-use crate::InlayId;
-use crate::LspStore;
-use crate::LspStoreEvent;
-use crate::ResolveState;
+use crate::lsp_data::InlayHint;
+use crate::lsp_data::InlayId;
+use crate::lsp_data::ResolveState;
+use crate::lsp_store::LspStore;
+use crate::lsp_store::LspStoreEvent;
 use crate::lsp_store::lsp_command::InlayHints;
 
 pub type CacheInlayHints = FxHashMap<LanguageServerId, Vec<(InlayId, InlayHint)>>;

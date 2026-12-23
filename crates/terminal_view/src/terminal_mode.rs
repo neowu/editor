@@ -17,10 +17,10 @@ use workspace::Pane;
 use workspace::TerminalModeDelegate;
 use workspace::Workspace;
 
-use crate::TerminalPanel;
 use crate::TerminalView;
 use crate::default_working_directory;
 use crate::terminal_panel::FailedToSpawnTerminal;
+use crate::terminal_panel::TerminalPanel;
 use crate::terminal_panel::set_terminal_tab_bar_buttons;
 
 pub(crate) fn init(cx: &mut App) {

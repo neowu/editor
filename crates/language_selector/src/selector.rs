@@ -1,0 +1,275 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use actions::language_selector::Toggle;
+use editor::Editor;
+use fuzzy::StringMatch;
+use fuzzy::StringMatchCandidate;
+use gpui::App;
+use gpui::AppContext as _;
+use gpui::Context;
+use gpui::DismissEvent;
+use gpui::Entity;
+use gpui::EventEmitter;
+use gpui::FocusHandle;
+use gpui::Focusable;
+use gpui::InteractiveElement as _;
+use gpui::IntoElement;
+use gpui::ParentElement as _;
+use gpui::Render;
+use gpui::WeakEntity;
+use gpui::Window;
+use language::Buffer;
+use language::LanguageMatcher;
+use language::LanguageName;
+use language::LanguageRegistry;
+use picker::Picker;
+use picker::PickerDelegate;
+use project::Project;
+use ui::Color;
+use ui::HighlightedLabel;
+use ui::Icon;
+use ui::ListItem;
+use ui::ListItemSpacing;
+use ui::Toggleable as _;
+use ui::v_flex;
+use workspace::ModalView;
+use workspace::Workspace;
+use workspace::WorkspaceActions;
+
+pub(crate) struct LanguageSelector {
+    picker: Entity<Picker<LanguageSelectorDelegate>>,
+}
+
+impl LanguageSelector {
+    pub(crate) fn register(workspace_actions: &mut WorkspaceActions) {
+        workspace_actions.register_action(move |workspace, _: &Toggle, window, cx| {
+            Self::toggle(workspace, window, cx);
+        });
+    }
+
+    pub(crate) fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> Option<()> {
+        let registry = LanguageRegistry::global(cx);
+        let buffer = workspace.shown_pane().read(cx).active_item()?.act_as::<Editor>(cx)?.read(cx).active_buffer(cx)?;
+        let project = workspace.project().clone();
+
+        workspace
+            .toggle_modal(window, cx, move |window, cx| LanguageSelector::new(buffer, project, registry, window, cx));
+        Some(())
+    }
+
+    fn new(
+        buffer: Entity<Buffer>,
+        project: Entity<Project>,
+        language_registry: Arc<LanguageRegistry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let current_language_name = buffer.read(cx).language().map(|language| language.name().as_ref().to_owned());
+        let delegate = LanguageSelectorDelegate::new(
+            cx.entity().downgrade(),
+            buffer,
+            project,
+            language_registry,
+            current_language_name.as_deref(),
+        );
+
+        let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx));
+        Self { picker }
+    }
+}
+
+impl Render for LanguageSelector {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex().key_context("LanguageSelector").child(self.picker.clone())
+    }
+}
+
+impl Focusable for LanguageSelector {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.picker.focus_handle(cx)
+    }
+}
+
+impl EventEmitter<DismissEvent> for LanguageSelector {}
+
+impl ModalView for LanguageSelector {}
+
+struct LanguageSelectorDelegate {
+    language_selector: WeakEntity<LanguageSelector>,
+    buffer: Entity<Buffer>,
+    project: Entity<Project>,
+    language_registry: Arc<LanguageRegistry>,
+    candidates: Vec<StringMatchCandidate>,
+    matches: Vec<StringMatch>,
+    selected_index: usize,
+    current_language_candidate_index: Option<usize>,
+}
+
+impl LanguageSelectorDelegate {
+    fn new(
+        language_selector: WeakEntity<LanguageSelector>,
+        buffer: Entity<Buffer>,
+        project: Entity<Project>,
+        language_registry: Arc<LanguageRegistry>,
+        current_language_name: Option<&str>,
+    ) -> Self {
+        let candidates = language_registry
+            .language_names()
+            .into_iter()
+            .enumerate()
+            .map(|(candidate_id, name)| StringMatchCandidate::new(candidate_id, name.as_ref()))
+            .collect::<Vec<_>>();
+
+        let current_language_candidate_index =
+            current_language_name.and_then(|name| candidates.iter().position(|candidate| candidate.string == name));
+
+        Self {
+            language_selector,
+            buffer,
+            project,
+            language_registry,
+            candidates,
+            matches: vec![],
+            selected_index: current_language_candidate_index.unwrap_or(0),
+            current_language_candidate_index,
+        }
+    }
+
+    fn language_data_for_match(&self, mat: &StringMatch, cx: &App) -> (String, Option<Icon>) {
+        let mut label = mat.string.to_string();
+        let buffer_language = self.buffer.read(cx).language();
+
+        if let Some(buffer_language) =
+            buffer_language.filter(|buffer_language| buffer_language.name().as_ref() == mat.string.as_str())
+        {
+            label.push_str(" (current)");
+            let icon = Self::language_icon(&buffer_language.config().matcher);
+            (label, icon)
+        } else {
+            let language_name = LanguageName::new(mat.string.as_str());
+            let icon = self
+                .language_registry
+                .language_for_name(language_name.as_ref())
+                .and_then(|language| Self::language_icon(&language.config().matcher));
+            (label, icon)
+        }
+    }
+
+    fn language_icon(matcher: &LanguageMatcher) -> Option<Icon> {
+        matcher.path_suffixes.first().map(|extension| {
+            Icon::new(file_icons::FileIcons::get_icon(Path::new(extension.as_str()))).color(Color::Muted)
+        })
+    }
+}
+
+impl PickerDelegate for LanguageSelectorDelegate {
+    type ListItem = ListItem;
+
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        "Select a language…".into()
+    }
+
+    fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        if let Some(mat) = self.matches.get(self.selected_index) {
+            let language_name = &self.candidates[mat.candidate_id].string;
+            if let Some(language) = self.language_registry.language_for_name(language_name) {
+                self.project.update(cx, |project, cx| project.set_language_for_buffer(&self.buffer, language, cx));
+            }
+        }
+        self.dismissed(window, cx);
+    }
+
+    fn dismissed(&mut self, _: &mut Window, cx: &mut Context<Picker<Self>>) {
+        self.language_selector.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+    }
+
+    fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    fn set_selected_index(&mut self, ix: usize, _window: &mut Window, _: &mut Context<Picker<Self>>) {
+        self.selected_index = ix;
+    }
+
+    fn update_matches(&mut self, query: String, window: &mut Window, cx: &mut Context<Picker<Self>>) -> gpui::Task<()> {
+        let background = cx.background_executor().clone();
+        let candidates = self.candidates.clone();
+        let query_is_empty = query.is_empty();
+        cx.spawn_in(window, async move |this, cx| {
+            let matches = if query_is_empty {
+                candidates
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, candidate)| StringMatch {
+                        candidate_id: index,
+                        string: candidate.string,
+                        positions: Vec::new(),
+                        score: 0.0,
+                    })
+                    .collect()
+            } else {
+                fuzzy::match_strings_async(
+                    &candidates,
+                    &query,
+                    fuzzy::Case::Ignore,
+                    fuzzy::LengthPenalty::On,
+                    100,
+                    &AtomicBool::default(),
+                    background,
+                )
+                .await
+            };
+
+            if let Err(error) = this.update_in(cx, |this, window, cx| {
+                if matches.is_empty() {
+                    this.delegate.matches = matches;
+                    this.delegate.selected_index = 0;
+                    cx.notify();
+                    return;
+                }
+
+                let selected_index = if query_is_empty {
+                    this.delegate
+                        .current_language_candidate_index
+                        .and_then(|current_language_candidate_index| {
+                            matches.iter().position(|mat| mat.candidate_id == current_language_candidate_index)
+                        })
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+
+                this.delegate.matches = matches;
+                this.set_selected_index(selected_index, None, false, window, cx);
+                cx.notify();
+            }) {
+                log::error!("{error:#}");
+            }
+        })
+    }
+
+    fn render_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        _: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let mat = &self.matches.get(ix)?;
+        let (label, language_icon) = self.language_data_for_match(mat, cx);
+        Some(
+            ListItem::new(ix)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .start_slot::<Icon>(language_icon)
+                .child(HighlightedLabel::new(label, mat.positions.clone())),
+        )
+    }
+}

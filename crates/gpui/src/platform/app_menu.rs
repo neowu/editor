@@ -1,8 +1,8 @@
-use crate::Action;
+use crate::action::Action;
 // lint: expect(module_cycle)
-use crate::App;
-use crate::Platform;
-use crate::SharedString;
+use crate::app::App;
+use crate::platform::Platform;
+use crate::shared_string::SharedString;
 
 /// A menu of the application, either a main menu or a submenu.
 pub struct Menu {

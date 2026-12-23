@@ -14,9 +14,9 @@ use lsp::LanguageServerBinary;
 use lsp::LanguageServerName;
 use rustc_hash::FxHashMap;
 
-use crate::BinaryStatus;
-use crate::LanguageRegistry;
 use crate::LspAdapter;
+use crate::language_registry::LanguageRegistry;
+use crate::server_status::BinaryStatus;
 
 /// Lets [`LspAdapter`] implementations interface with the worktree a server runs for.
 pub struct LspAdapterDelegate {

@@ -47,9 +47,9 @@ use worktree::Worktree;
 use super::LanguageServerState;
 use super::LocalLspStore;
 use super::LspStore;
-use crate::ProjectPath;
-use crate::ProjectTransaction;
+use crate::buffer_store::ProjectTransaction;
 use crate::lsp_store::lsp_command::file_path_to_lsp_url;
+use crate::project_path::ProjectPath;
 
 #[derive(Default)]
 pub(super) struct RenamePathsWatchedForServer {

@@ -33,13 +33,13 @@ use gpui::Subscription;
 use gpui::Window;
 use ui::utils;
 
-use crate::DisplayPoint;
-use crate::DisplaySnapshot;
 use crate::Editor;
 use crate::SelectMode;
 use crate::SelectionEffects;
 use crate::SelectionExt as _;
-use crate::ToDisplayPoint as _;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplaySnapshot;
+use crate::display_map::ToDisplayPoint as _;
 use crate::rust_analyzer_ext;
 use crate::selections_collection::SelectionsCollection;
 

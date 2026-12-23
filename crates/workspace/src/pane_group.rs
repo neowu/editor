@@ -25,8 +25,8 @@ use gpui::px;
 use parking_lot::Mutex;
 use ui::StyledExt as _;
 
-use crate::Pane;
 use crate::Workspace;
+use crate::pane::Pane;
 use crate::pane_group::element::pane_axis;
 use crate::pane_motion;
 use crate::pane_motion::PaneMotion;
@@ -636,8 +636,8 @@ mod element {
     use super::HANDLE_HITBOX_SIZE;
     use super::HORIZONTAL_MIN_SIZE;
     use super::VERTICAL_MIN_SIZE;
-    use crate::Pane;
     use crate::Workspace;
+    use crate::pane::Pane;
 
     /// Opacity of the overlay that dims inactive split panes.
     const INACTIVE_PANE_OPACITY: f32 = 0.7;

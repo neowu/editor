@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 use smallvec::SmallVec;
 
-use crate::Bounds;
-use crate::Capslock;
-use crate::Keystroke;
-use crate::Modifiers;
-use crate::Pixels;
-use crate::Point;
-use crate::point;
+use crate::geometry::Bounds;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::point;
+use crate::platform::Capslock;
+use crate::platform::Keystroke;
+use crate::platform::Modifiers;
 
 /// An event from a platform input source.
 pub trait InputEvent: 'static {}

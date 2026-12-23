@@ -14,9 +14,11 @@ use gpui::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::InteractiveElement as _;
 use gpui::IntoElement;
+use gpui::ListState;
 use gpui::ParentElement as _;
 use gpui::Render;
 use gpui::Styled as _;
+use gpui::UniformListScrollHandle;
 use gpui::Window;
 use gpui::canvas;
 use gpui::div;
@@ -45,10 +47,8 @@ use ui::rems_from_px;
 use ui::utils::WithRemSize;
 use ui::v_flex;
 
-use crate::ElementContainer;
 use crate::Picker;
 use crate::PickerDelegate;
-use crate::PickerEditorPosition;
 use crate::head::Head;
 
 impl<D: PickerDelegate> Render for Picker<D> {
@@ -277,4 +277,18 @@ impl<D: PickerDelegate> Picker<D> {
             v_flex().w_full().gap_1().justify_end().child(render_aside(aside, cx)).child(menu)
         }
     }
+}
+
+pub(crate) enum ElementContainer {
+    List(ListState),
+    UniformList(UniformListScrollHandle),
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PickerEditorPosition {
+    #[default]
+    /// Render the editor at the start of the picker. Usually the top.
+    Start,
+    /// Render the editor at the end of the picker. Usually the bottom.
+    End,
 }

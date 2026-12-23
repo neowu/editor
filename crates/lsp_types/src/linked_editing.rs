@@ -1,13 +1,13 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::DynamicRegistrationClientCapabilities;
-use crate::Range;
-use crate::StaticRegistrationOptions;
-use crate::TextDocumentPositionParams;
-use crate::TextDocumentRegistrationOptions;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::TextDocumentPositionParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::DynamicRegistrationClientCapabilities;
+use crate::registration::StaticRegistrationOptions;
+use crate::registration::TextDocumentRegistrationOptions;
+use crate::registration::WorkDoneProgressOptions;
 
 pub type LinkedEditingRangeClientCapabilities = DynamicRegistrationClientCapabilities;
 

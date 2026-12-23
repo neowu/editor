@@ -22,10 +22,9 @@ use path::SanitizedPath;
 use rustc_hash::FxHashMap;
 
 use crate::Fs;
-use crate::PathEvent;
-use crate::PathEventKind;
-use crate::Watcher;
 use crate::fsevents;
+use crate::path_event::PathEvent;
+use crate::path_event::PathEventKind;
 
 /// How often a watch on a not-yet-existing path is retried.
 const PENDING_PATH_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -859,6 +858,11 @@ impl RescanHistory {
         self.paths.push_back(event.path.clone());
         report
     }
+}
+
+pub trait Watcher: Send + Sync {
+    fn add(&self, path: &Path) -> Result<(), Exception>;
+    fn remove(&self, path: &Path) -> Result<(), Exception>;
 }
 
 #[cfg(test)]

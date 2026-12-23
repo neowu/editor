@@ -15,10 +15,10 @@ use lsp_types::request::CodeLensResolve;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
-use crate::CodeAction;
-use crate::LspAction;
-use crate::LspStore;
-use crate::LspStoreEvent;
+use crate::lsp_data::CodeAction;
+use crate::lsp_data::LspAction;
+use crate::lsp_store::LspStore;
+use crate::lsp_store::LspStoreEvent;
 use crate::lsp_store::RunningFetch;
 use crate::lsp_store::lsp_command::GetCodeLens;
 use crate::lsp_store::missing_servers_to_query;

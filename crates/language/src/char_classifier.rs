@@ -1,4 +1,4 @@
-use crate::LanguageScope;
+use crate::definition::LanguageScope;
 
 /// A class of characters, used for characterizing a run of text.
 #[derive(Copy, Clone, Eq, PartialEq, PartialOrd, Ord, Debug)]

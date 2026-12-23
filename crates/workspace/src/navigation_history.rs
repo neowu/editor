@@ -18,17 +18,18 @@ use rustc_hash::FxHashSet;
 use worktree::PathChange;
 use worktree::UpdatedEntriesSet;
 
-use super::MAX_RECENT_SELECTIONS;
-use super::NavHistory;
-use super::NavigationEntry;
-use super::NavigationMode;
-use super::OpenVisible;
-use super::Pane;
-use super::TagNavigationMode;
 use super::Workspace;
-use super::WorkspaceMode;
+use super::open::OpenVisible;
+use super::pane::NavHistory;
+use super::pane::NavigationEntry;
+use super::pane::NavigationMode;
+use super::pane::Pane;
+use super::pane::TagNavigationMode;
 use crate::item::ItemHandle;
 use crate::open::OpenOptions;
+use crate::workspace_mode::WorkspaceMode;
+
+pub const MAX_RECENT_SELECTIONS: usize = 20;
 
 impl Workspace {
     pub fn recent_active_item_by_type<T: 'static>(&self, cx: &App) -> Option<Entity<T>> {

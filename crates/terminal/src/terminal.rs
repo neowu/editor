@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::cmp;
 use std::cmp::min;
 use std::collections::VecDeque;
 use std::env;
@@ -17,7 +16,6 @@ use std::time::Instant;
 use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::event::Notify as _;
-use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::event_loop::EventLoop;
 use alacritty_terminal::event_loop::Msg;
 use alacritty_terminal::event_loop::Notifier;
@@ -26,7 +24,7 @@ use alacritty_terminal::grid::Indexed;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::grid::cell::Cell;
 use alacritty_terminal::index::Column;
-use alacritty_terminal::index::Dimensions;
+use alacritty_terminal::index::Dimensions as _;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::index::Side;
 use alacritty_terminal::sync::FairMutex;
@@ -73,7 +71,6 @@ use gpui::Pixels;
 use gpui::Point as GpuiPoint;
 use gpui::Rgba;
 use gpui::ScrollWheelEvent;
-use gpui::Size;
 use gpui::Task;
 use gpui::TouchPhase;
 use gpui::Window;
@@ -89,10 +86,9 @@ use mappings::mouse::scroll_report;
 use pty_info::ProcessIdGetter;
 use pty_info::PtyProcessInfo;
 use rustc_hash::FxHashMap;
-use serde::Deserialize;
-use serde::Serialize;
 use shell::Shell;
 use task::SpawnInTerminal;
+use terminal_bounds::normalize_terminal_bounds;
 use theme::Theme;
 use util::truncate_and_trailoff;
 use vte::ansi::Color;
@@ -113,6 +109,9 @@ mod mappings;
 mod process;
 mod program_status;
 mod pty_info;
+mod terminal_bounds;
+
+pub use terminal_bounds::TerminalBounds;
 
 /// Set by headless hosts (e.g. the eval CLI) where PTY allocation fails with `ENOTTY`;
 /// terminals then run their command as a plain subprocess with piped output.
@@ -297,11 +296,6 @@ enum SelectionPhase {
     Ended,
 }
 
-const DEBUG_TERMINAL_WIDTH: Pixels = px(500.);
-const DEBUG_TERMINAL_HEIGHT: Pixels = px(30.);
-const DEBUG_CELL_WIDTH: Pixels = px(5.);
-const DEBUG_LINE_HEIGHT: Pixels = px(5.);
-
 /// Inserts ed-specific environment variables for terminal sessions.
 /// Used by both local terminals and remote terminals (via SSH).
 fn insert_ed_terminal_env(env: &mut FxHashMap<String, String>) {
@@ -373,91 +367,6 @@ impl EventListener for ZedListener {
     fn send_event(&self, event: TermEvent) {
         self.sender.unbounded_send(PtyEvent::Event(event, self.generation)).ok();
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalBounds {
-    pub cell_width: Pixels,
-    pub line_height: Pixels,
-    pub bounds: Bounds<Pixels>,
-}
-
-impl TerminalBounds {
-    pub const fn new(line_height: Pixels, cell_width: Pixels, bounds: Bounds<Pixels>) -> Self {
-        TerminalBounds { cell_width, line_height, bounds }
-    }
-
-    pub fn num_lines(&self) -> usize {
-        // `N * line_height / line_height` can be N-epsilon, which floor() would round
-        // down, pushing the first line into invisible scrollback.
-        let raw = self.bounds.size.height / self.line_height;
-        raw.next_up().floor() as usize
-    }
-
-    pub fn num_columns(&self) -> usize {
-        let raw = self.bounds.size.width / self.cell_width;
-        raw.next_up().floor() as usize
-    }
-
-    const fn height(&self) -> Pixels {
-        self.bounds.size.height
-    }
-
-    const fn width(&self) -> Pixels {
-        self.bounds.size.width
-    }
-
-    pub const fn cell_width(&self) -> Pixels {
-        self.cell_width
-    }
-
-    pub const fn line_height(&self) -> Pixels {
-        self.line_height
-    }
-
-    fn window_size(&self) -> WindowSize {
-        WindowSize {
-            num_lines: self.num_lines() as u16,
-            num_cols: self.num_columns() as u16,
-            cell_width: f32::from(self.cell_width) as u16,
-            cell_height: f32::from(self.line_height) as u16,
-        }
-    }
-}
-
-impl Dimensions for TerminalBounds {
-    /// Meant to be the back buffer's length, but only resizing uses this trait and
-    /// never calls it.
-    fn total_lines(&self) -> usize {
-        self.screen_lines()
-    }
-
-    fn screen_lines(&self) -> usize {
-        self.num_lines()
-    }
-
-    fn columns(&self) -> usize {
-        self.num_columns()
-    }
-}
-
-impl Default for TerminalBounds {
-    fn default() -> Self {
-        TerminalBounds::new(
-            DEBUG_LINE_HEIGHT,
-            DEBUG_CELL_WIDTH,
-            Bounds {
-                origin: GpuiPoint::default(),
-                size: Size { width: DEBUG_TERMINAL_WIDTH, height: DEBUG_TERMINAL_HEIGHT },
-            },
-        )
-    }
-}
-
-fn normalize_terminal_bounds(mut bounds: TerminalBounds) -> TerminalBounds {
-    bounds.bounds.size.height = cmp::max(bounds.line_height, bounds.height());
-    bounds.bounds.size.width = cmp::max(bounds.cell_width, bounds.width());
-    bounds
 }
 
 fn spawn_failure(directory: Option<&Path>, shell_params: Option<&ShellParams>) -> String {
@@ -908,7 +817,7 @@ impl Terminal {
                 cx.emit(Event::Wakeup);
 
                 if let TerminalType::Pty { info, .. } = &self.kind {
-                    info.emit_title_changed_if_changed(cx);
+                    info.watch_changes(cx, Self::foreground_process_changed);
                 }
             }
             TermEvent::ColorRequest(index, format) => {
@@ -1654,7 +1563,10 @@ impl Terminal {
     }
 
     /// A shell without `OSC 133` marks shows a program's end only by taking the foreground back.
-    pub(crate) fn foreground_process_changed(&mut self, cx: &mut Context<Self>) {
+    fn foreground_process_changed(&mut self, new_working_directory: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(new_working_directory) = new_working_directory {
+            self.record_cwd_change(new_working_directory);
+        }
         if !self.has_running_process() {
             self.update_program_status(cx, ProgramStatusRecords::program_ended);
         }
@@ -1670,7 +1582,7 @@ impl Terminal {
         }
     }
 
-    pub(crate) fn record_cwd_change(&mut self, new_working_directory: PathBuf) {
+    fn record_cwd_change(&mut self, new_working_directory: PathBuf) {
         let scrollback_position = self.pending_cwd_boundary.take().unwrap_or_else(|| {
             let term = self.term.lock_unfair();
             Self::scrollback_position(term.grid().cursor.point.line.0, term.history_size())
@@ -2162,15 +2074,6 @@ mod tests {
         assert_eq!(config.default_cursor_style, CursorStyle { shape: CursorShape::Beam, blinking: false });
         assert_eq!(default_cursor_style(false).shape, CursorShape::HollowBlock);
         assert!(config.semantic_escape_chars.ends_with('─'));
-    }
-
-    #[test]
-    fn terminal_bounds_report_the_grid_size() {
-        let bounds = TerminalBounds::default();
-        let window_size = bounds.window_size();
-        assert_eq!((window_size.num_lines, window_size.num_cols), (6, 100));
-        assert_eq!((window_size.cell_width, window_size.cell_height), (5, 5));
-        assert_eq!((bounds.screen_lines(), bounds.columns(), bounds.total_lines()), (6, 100, 6));
     }
 
     #[test]

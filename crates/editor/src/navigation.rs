@@ -60,6 +60,7 @@ use actions::editor::SelectToStartOfParagraph;
 use actions::editor::SelectUp;
 use exception::Exception;
 use exception::exception;
+use gpui::AppContext as _;
 use multi_buffer::Anchor;
 use multi_buffer::AnchorRangeExt as _;
 use multi_buffer::EXCERPT_CONTEXT_LINES;
@@ -69,18 +70,16 @@ use multi_buffer::PathKey;
 use multi_buffer::ToOffset;
 use multi_buffer::ToPoint as _;
 use sum_tree::Bias;
+use text::OffsetRangeExt as _;
 use text::Selection;
 use workspace::searchable::Direction;
 
 use super::Any;
 use super::App;
-use super::AppContext as _;
 use super::Arc;
-use super::Autoscroll;
 use super::Buffer;
 use super::BufferId;
 use super::Context;
-use super::EXPAND_EXCERPT_LINES;
 use super::Editor;
 use super::EditorEvent;
 use super::EditorMode;
@@ -89,42 +88,45 @@ use super::EntityId;
 use super::ExpandExcerptDirection;
 use super::FromAnchor as _;
 use super::GotoDefinitionKind;
-use super::HighlightKey;
-use super::HoverLink;
 use super::ItemHandle as _;
 use super::ItemNavHistory;
 use super::LanguageServerId;
 use super::Location;
-use super::MIN_NAVIGATION_HISTORY_ROW_DELTA;
 use super::MoveDown;
 use super::MoveUp;
 use super::MultibufferSelectionMode;
 use super::Navigated;
 use super::NavigationData;
 use super::NavigationEntry;
-use super::OffsetRangeExt as _;
 use super::OutlineItem;
 use super::Pane;
 use super::Point;
 use super::Range;
 use super::Reverse;
-use super::ScrollOffset;
 use super::SelectionEffects;
 use super::SelectionGoal;
 use super::Task;
-use super::ToDisplayPoint as _;
 use super::Window;
 use super::Workspace;
 use super::cmp;
-use super::collapse_multiline_range;
-use super::find_file;
-use super::find_url;
-use super::find_url_from_range;
+use super::display_map::HighlightKey;
+use super::display_map::ToDisplayPoint as _;
 use super::future;
 use super::hover_links;
+use super::hover_links::HoverLink;
+use super::hover_links::find_file;
+use super::hover_links::find_url;
+use super::hover_links::find_url_from_range;
 use super::movement;
+use super::scroll::Autoscroll;
+use super::scroll::ScrollOffset;
+use crate::ChangeLocation;
 use crate::references::ReferenceFile;
 use crate::references::ReferenceResults;
+
+/// Lines added to an excerpt per expand step.
+const EXPAND_EXCERPT_LINES: u32 = 20;
+const MIN_NAVIGATION_HISTORY_ROW_DELTA: i64 = 10;
 
 impl Editor {
     pub(crate) fn move_left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -1956,6 +1958,64 @@ fn merge_location_ranges(ranges: &mut Vec<Range<Point>>) -> usize {
 
 fn was_active_before_open(editor: EntityId, active_before_open: &[EntityId]) -> bool {
     active_before_open.contains(&editor)
+}
+
+/// A set of caret positions, registered when the editor was edited.
+pub(crate) struct ChangeList {
+    changes: Vec<ChangeLocation>,
+    /// Currently "selected" change.
+    position: Option<usize>,
+}
+
+impl ChangeList {
+    pub(crate) const fn new() -> Self {
+        Self { changes: Vec::new(), position: None }
+    }
+
+    /// Returns the caret positions of the next change in `direction`; at the end of the list it keeps
+    /// returning that change until the direction flips.
+    fn next_change(&mut self, count: usize, direction: Direction) -> Option<&[Anchor]> {
+        if self.changes.is_empty() {
+            return None;
+        }
+
+        let prev = self.position.unwrap_or(self.changes.len());
+        let next = if direction == Direction::Prev {
+            prev.saturating_sub(count)
+        } else {
+            (prev + count).min(self.changes.len() - 1)
+        };
+        self.position = Some(next);
+        self.changes.get(next).map(ChangeLocation::locations)
+    }
+
+    /// Adds a new change to the list, resetting the change list position.
+    pub(crate) fn push_to_change_list(&mut self, group: bool, new_positions: Vec<Anchor>) {
+        self.position.take();
+        if let Some(last) = self.changes.last_mut()
+            && group
+        {
+            last.current = Some(new_positions);
+        } else {
+            self.changes.push(ChangeLocation { original: new_positions, current: None });
+        }
+    }
+
+    pub(crate) fn last(&self) -> Option<&[Anchor]> {
+        self.changes.last().map(ChangeLocation::locations)
+    }
+}
+
+impl Default for ChangeList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// If select range has more than one line, we
+/// just point the cursor to range.start.
+const fn collapse_multiline_range(range: Range<Point>) -> Range<Point> {
+    if range.start.row == range.end.row { range } else { range.start..range.start }
 }
 
 #[cfg(test)]

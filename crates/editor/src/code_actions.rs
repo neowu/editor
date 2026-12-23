@@ -1,55 +1,57 @@
+use std::time::Duration;
+
 use actions::editor::CodeActionSource;
 use actions::editor::ConfirmCodeAction;
 use actions::editor::ToggleCodeActions;
 use exception::Exception;
 use exception::exception;
+use futures::FutureExt as _;
+use futures::future::Shared;
+use gpui::AppContext as _;
 use gpui::FluentBuilder as _;
 use gpui::IntoElement as _;
+use text::OffsetRangeExt as _;
 use ui::ButtonCommon as _;
 use ui::Clickable as _;
 use ui::Toggleable as _;
 
-use super::ActionFetchReady;
 use super::AnyElement;
 use super::App;
-use super::AppContext as _;
-use super::AvailableCodeAction;
 use super::Buffer;
 use super::BufferId;
 use super::BufferRow;
-use super::CODE_ACTIONS_DEBOUNCE_TIMEOUT;
 use super::ClickEvent;
 use super::CodeAction;
-use super::CodeActionContents;
-use super::CodeActionsForSelection;
-use super::CodeActionsItem;
-use super::CodeActionsMenu;
-use super::CodeContextMenu;
 use super::Context;
-use super::DisplayPoint;
-use super::DisplayRow;
 use super::Editor;
 use super::Entity;
 use super::Focusable as _;
-use super::FutureExt as _;
 use super::IconButton;
 use super::Location;
 use super::MultiBufferRow;
-use super::OffsetRangeExt as _;
 use super::Point;
 use super::Project;
 use super::ProjectTransaction;
 use super::Range;
 use super::Rc;
-use super::ResolvedTasks;
-use super::RunnableTaskStatus;
 use super::Task;
 use super::Tooltip;
 use super::UniformListScrollHandle;
 use super::Window;
+use super::code_context_menus::AvailableCodeAction;
+use super::code_context_menus::CodeActionContents;
+use super::code_context_menus::CodeActionsItem;
+use super::code_context_menus::CodeActionsMenu;
+use super::code_context_menus::CodeContextMenu;
+use super::display_map::DisplayPoint;
+use super::display_map::DisplayRow;
 use super::future;
-use crate::CodeActionProvider;
+use super::runnables::ResolvedTasks;
+use super::runnables::RunnableTaskStatus;
 use crate::hover_popover;
+use crate::semantics_provider::CodeActionProvider;
+
+const CODE_ACTIONS_DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// rust-analyzer's "Remove all unused imports" assist, recognised by the assist id in its resolve data.
 fn is_remove_unused_imports(action: &CodeAction) -> bool {
@@ -435,6 +437,18 @@ impl CodeActionProvider for Entity<Project> {
     ) -> Task<Result<ProjectTransaction, Exception>> {
         self.update(cx, |project, cx| project.apply_code_action(buffer_handle, action, push_to_history, cx))
     }
+}
+
+pub(crate) enum CodeActionsForSelection {
+    None,
+    Fetching(Shared<Task<Option<ActionFetchReady>>>),
+    Ready(ActionFetchReady),
+}
+
+#[derive(Clone)]
+pub(crate) struct ActionFetchReady {
+    location: Location,
+    actions: Rc<[AvailableCodeAction]>,
 }
 
 #[cfg(test)]

@@ -5,11 +5,13 @@
 mod detect;
 mod diagrams;
 mod error;
+mod options;
 mod preprocess;
 mod yaml;
 
 pub(crate) use error::Code;
 pub use error::Error;
+pub use options::Options;
 pub use svg::theme::Color;
 pub use svg::theme::Theme;
 
@@ -39,30 +41,6 @@ mod util {
     pub(crate) mod chars;
     pub(crate) mod float;
     pub(crate) mod unicode;
-}
-
-/// What the host sets for a render. There are no font options, since the font comes from the
-/// [`Theme`] and every width is monospace.
-#[derive(Clone, Debug)]
-pub struct Options {
-    /// Font size in pixels.
-    font_size: f64,
-    /// The most UTF-16 units of source to accept. Mermaid's default `maxTextSize`.
-    limit: usize,
-    /// The most edges a flowchart may have. `A & B --> C & D` multiplies edges, so a few
-    /// kilobytes of source can ask for millions.
-    max_edges: usize,
-    /// The most UTF-16 units of SVG to produce. A source within the limit can still describe
-    /// megabytes of drawing, which would stall rasterizing.
-    output_limit: usize,
-    /// Space around a diagram. A treemap's `diagramPadding` config takes precedence.
-    padding: f64,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self { font_size: 16.0, limit: 50_000, max_edges: 5_000, output_limit: 4_000_000, padding: 8.0 }
-    }
 }
 
 /// A rendered diagram.

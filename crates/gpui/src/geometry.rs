@@ -1,7 +1,6 @@
 use core::fmt::Debug;
 use std::cmp;
 use std::cmp::PartialOrd;
-use std::f32::consts::GOLDEN_RATIO;
 use std::f32::consts::PI;
 use std::fmt;
 use std::fmt::Display;
@@ -31,9 +30,9 @@ use taffy::prelude::TaffyGridLine as _;
 use taffy::prelude::TaffyGridSpan as _;
 
 // lint: expect(module_cycle)
-use crate::App;
+use crate::app::App;
 // lint: expect(module_cycle)
-use crate::DisplayId;
+use crate::platform::DisplayId;
 
 /// Axis in a 2D cartesian space.
 #[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -1902,11 +1901,6 @@ impl Serialize for Length {
 /// A fraction of the parent's size, from 0.0 to 1.0.
 pub const fn relative(fraction: f32) -> DefiniteLength {
     DefiniteLength::Fraction(fraction)
-}
-
-/// Returns the Golden Ratio, i.e. `~(1.0 + sqrt(5.0)) / 2.0`.
-pub(crate) const fn phi() -> DefiniteLength {
-    relative(GOLDEN_RATIO)
 }
 
 pub const fn rems(rems: f32) -> Rems {

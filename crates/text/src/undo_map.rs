@@ -1,10 +1,9 @@
 use std::cmp;
 
 use clock::Lamport;
+use rustc_hash::FxHashMap;
 use sum_tree::Bias;
 use sum_tree::SumTree;
-
-use crate::UndoOperation;
 
 #[derive(Copy, Clone, Debug)]
 struct UndoMapEntry {
@@ -97,4 +96,10 @@ impl UndoMap {
         }
         undo_count
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UndoOperation {
+    pub(crate) timestamp: Lamport,
+    pub(crate) counts: FxHashMap<Lamport, u32>,
 }

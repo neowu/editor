@@ -1,14 +1,18 @@
 use std::any::TypeId;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::App;
 use gpui::AppContext as _;
 use gpui::Context;
 use gpui::HighlightStyle;
 use gpui::Hsla;
+use gpui::Pixels;
+use gpui::SharedString;
 use gpui::Task;
 use gpui::Window;
 use gpui::post_inc;
@@ -23,22 +27,19 @@ use rope::Point;
 use rustc_hash::FxHashMap;
 use theme::Theme;
 
-use super::BackgroundHighlight;
 use super::Editor;
 use super::EditorMode;
-use super::LSP_HIGHLIGHT_DEBOUNCE;
 use super::LineHighlight;
-use super::NavigationTargetOverlay;
 use super::RangeToAnchorExt as _;
-use super::RowHighlight;
-use super::RowHighlightOptions;
-use super::SELECTION_HIGHLIGHT_DEBOUNCE_TIMEOUT;
 use crate::display_map::DisplayPoint;
 use crate::display_map::DisplayRow;
 use crate::display_map::DisplaySnapshot;
 use crate::display_map::HighlightKey;
 use crate::display_map::NavigationOverlayKey;
 use crate::display_map::ToDisplayPoint as _;
+
+const LSP_HIGHLIGHT_DEBOUNCE: Duration = Duration::from_millis(75);
+const SELECTION_HIGHLIGHT_DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(100);
 
 impl Editor {
     pub(crate) fn refresh_document_highlights(&mut self, cx: &mut Context<Self>) -> Option<()> {
@@ -686,4 +687,41 @@ impl Editor {
             cx.notify();
         }
     }
+}
+
+pub(crate) type BackgroundHighlight = (Arc<dyn Fn(&usize, &Theme) -> Hsla + Send + Sync>, Arc<[Range<Anchor>]>);
+
+#[derive(Clone, Copy)]
+pub struct RowHighlightOptions {
+    pub autoscroll: bool,
+    pub include_gutter: bool,
+}
+
+impl Default for RowHighlightOptions {
+    fn default() -> Self {
+        Self { autoscroll: Default::default(), include_gutter: true }
+    }
+}
+
+pub(crate) struct RowHighlight {
+    index: usize,
+    range: Range<Anchor>,
+    color: fn(&App) -> Hsla,
+    options: RowHighlightOptions,
+    type_id: TypeId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NavigationTargetOverlay {
+    pub(crate) target_range: Range<Anchor>,
+    pub(crate) label: NavigationOverlayLabel,
+    covered_text_range: Option<Range<Anchor>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NavigationOverlayLabel {
+    pub(crate) text: SharedString,
+    pub(crate) text_color: Hsla,
+    pub(crate) x_offset: Pixels,
+    pub(crate) scale_factor: f32,
 }

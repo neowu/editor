@@ -1,11 +1,11 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::FullDocumentDiagnosticReport;
-use crate::PartialResultParams;
-use crate::UnchangedDocumentDiagnosticReport;
-use crate::Uri;
-use crate::WorkDoneProgressParams;
+use crate::document_diagnostic::FullDocumentDiagnosticReport;
+use crate::document_diagnostic::UnchangedDocumentDiagnosticReport;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::uri::Uri;
 
 #[derive(Debug, Eq, PartialEq, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

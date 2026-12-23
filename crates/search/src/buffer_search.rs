@@ -31,6 +31,7 @@ use gpui::Context;
 use gpui::Entity;
 use gpui::EventEmitter;
 use gpui::FluentBuilder as _;
+use gpui::FocusHandle;
 use gpui::Focusable;
 use gpui::InteractiveElement as _;
 use gpui::IntoElement;
@@ -76,16 +77,15 @@ use workspace::searchable::SeedQuery;
 use workspace::searchable::SelectSearchOptions;
 use workspace::searchable::WeakSearchableItemHandle;
 
-use crate::SearchOption;
-use crate::SearchOptions;
-use crate::SearchSource;
 use crate::buffer_search::registrar::WithResultsOrExternalQuery;
-use crate::highlight_query_as_regex;
 use crate::search_bar::ActionButtonState;
 use crate::search_bar::HistoryNavigationDirection;
+use crate::search_bar::highlight_query_as_regex;
 use crate::search_bar::render_local_action_button;
 use crate::search_bar::render_text_input;
 use crate::search_bar::should_navigate_history;
+use crate::search_options::SearchOption;
+use crate::search_options::SearchOptions;
 
 mod registrar;
 
@@ -255,20 +255,8 @@ impl Render for BufferSearchBar {
                 background,
                 cx,
             )))
-            .when(case, |this| {
-                this.child(SearchOption::CaseSensitive.as_button(
-                    self.search_options,
-                    SearchSource::BufferSearchBar(cx),
-                    &focus_handle,
-                ))
-            })
-            .when(regex, |this| {
-                this.child(SearchOption::Regex.as_button(
-                    self.search_options,
-                    SearchSource::BufferSearchBar(cx),
-                    &focus_handle,
-                ))
-            })
+            .when(case, |this| this.child(self.render_option_button(SearchOption::CaseSensitive, &focus_handle, cx)))
+            .when(regex, |this| this.child(self.render_option_button(SearchOption::Regex, &focus_handle, cx)))
             .when_some(match_text, |this, match_text| {
                 this.child(
                     div().flex_none().px_1().child(Label::new(match_text).size(LabelSize::Small).color(Color::Muted)),
@@ -397,7 +385,7 @@ impl Render for BufferSearchBar {
 }
 
 impl Focusable for BufferSearchBar {
-    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.query_editor.focus_handle(cx)
     }
 }
@@ -855,12 +843,7 @@ impl BufferSearchBar {
         }
     }
 
-    pub(crate) fn toggle_search_option(
-        &mut self,
-        search_option: SearchOptions,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn toggle_search_option(&mut self, search_option: SearchOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.search_options.toggle(search_option);
         self.default_options = self.search_options;
         drop(self.update_matches(false, false, window, cx));
@@ -1172,7 +1155,7 @@ impl BufferSearchBar {
         }
     }
 
-    fn focus(&self, handle: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+    fn focus(&self, handle: &FocusHandle, window: &mut Window, cx: &mut App) {
         window.invalidate_character_coordinates();
         window.focus(handle, cx);
     }
@@ -1216,6 +1199,24 @@ impl BufferSearchBar {
             let query = query.as_ref().clone().with_replacement(self.replacement(cx));
             searchable_item.replace_all(matches, &query, *token, window, cx);
         }
+    }
+
+    fn render_option_button(
+        &self,
+        option: SearchOption,
+        focus_handle: &FocusHandle,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let click_focus = focus_handle.clone();
+        option.as_button(
+            self.search_options,
+            1,
+            focus_handle,
+            cx.listener(move |this, _, window, cx| {
+                window.focus(&click_focus, cx);
+                this.toggle_search_option(option.as_options(), window, cx);
+            }),
+        )
     }
 
     fn adjust_query_regex_language(&self, cx: &mut App) {

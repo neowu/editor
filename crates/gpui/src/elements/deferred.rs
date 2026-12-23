@@ -1,12 +1,12 @@
-use crate::AnyElement;
-use crate::App;
-use crate::Bounds;
-use crate::Element;
-use crate::GlobalElementId;
-use crate::IntoElement;
-use crate::LayoutId;
-use crate::Pixels;
-use crate::Window;
+use crate::app::App;
+use crate::element::AnyElement;
+use crate::element::Element;
+use crate::element::GlobalElementId;
+use crate::element::IntoElement;
+use crate::geometry::Bounds;
+use crate::geometry::Pixels;
+use crate::taffy::LayoutId;
+use crate::window::Window;
 
 /// Builds a `Deferred` element, which delays the layout and paint of its child.
 pub fn deferred(child: impl IntoElement) -> Deferred {

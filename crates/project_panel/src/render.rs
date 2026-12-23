@@ -8,6 +8,7 @@ use actions::project_panel::NewFile;
 use editor::items::entry_diagnostic_aware_icon_decoration_and_color;
 use file_icons::FileIcons;
 use gpui::Action as _;
+use gpui::Anchor;
 use gpui::AnyElement;
 use gpui::App;
 use gpui::AppContext as _;
@@ -17,6 +18,7 @@ use gpui::Div;
 use gpui::DragMoveEvent;
 use gpui::Element as _;
 use gpui::ElementId;
+use gpui::Entity;
 use gpui::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::Hsla;
@@ -37,6 +39,7 @@ use gpui::SharedString;
 use gpui::Stateful;
 use gpui::StatefulInteractiveElement as _;
 use gpui::Styled as _;
+use gpui::Subscription;
 use gpui::Window;
 use gpui::anchored;
 use gpui::deferred;
@@ -51,9 +54,11 @@ use gpui::transparent_white;
 use gpui::uniform_list;
 use icons::SvgIcon;
 use path::PathExt as _;
+use path::rel_path::RelPath;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use ui::Color;
+use ui::ContextMenu;
 use ui::DecoratedIcon;
 use ui::Icon;
 use ui::IconDecoration;
@@ -83,18 +88,15 @@ use worktree::Entry;
 use worktree::ProjectEntryId;
 use worktree::Worktree;
 
-use super::ContextMenuPlacement;
-use super::DragTarget;
-use super::DraggedProjectEntryView;
 use super::EntryDetails;
 use super::FoldedAncestors;
 use super::FoldedDirectoryDragTarget;
-use super::INDENT_SIZE;
 use super::ProjectPanel;
 use super::StickyDetails;
-use super::TITLE_TOOLTIP_DELAY;
 use super::ValidationState;
-use super::last_entry_in_subtree;
+
+const INDENT_SIZE: Pixels = px(20.);
+const TITLE_TOOLTIP_DELAY: Duration = Duration::from_millis(1500);
 
 impl ProjectPanel {
     fn highlight_entry_for_selection_drag(
@@ -1468,5 +1470,97 @@ impl Render for DraggedProjectEntryView {
                 },
             ),
         )
+    }
+}
+
+/// Where a context menu should appear when it is deployed.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum ContextMenuPlacement {
+    /// Slightly offset from the given mouse position, e.g. for a right click.
+    AtMouse(Point<Pixels>),
+    /// Next to the row of the entry the menu is deployed for, e.g. when opened from the keyboard.
+    AtEntry,
+}
+
+pub(crate) struct DeployedContextMenu {
+    pub(crate) menu: Entity<ContextMenu>,
+    pub(crate) position: Point<Pixels>,
+    /// Which corner of the menu is placed at `position`, determining the direction the menu opens
+    /// in. When `None`, the menu is placed like any other anchored element.
+    pub(crate) anchor: Option<Anchor>,
+    pub(crate) _subscription: Subscription,
+}
+
+pub(crate) enum DragTarget {
+    /// Dragging on an entry.
+    Entry {
+        /// The entry currently under the mouse cursor during a drag operation.
+        entry_id: ProjectEntryId,
+        /// Highlight this entry along with all of its children.
+        highlight_entry_id: ProjectEntryId,
+    },
+    /// Dragging on background.
+    Background,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub(crate) struct DiagnosticCount {
+    pub(crate) error_count: usize,
+    pub(crate) warning_count: usize,
+}
+
+impl DiagnosticCount {
+    fn capped_error_count(&self) -> String {
+        Self::capped_count(self.error_count)
+    }
+
+    fn capped_warning_count(&self) -> String {
+        Self::capped_count(self.warning_count)
+    }
+
+    fn capped_count(count: usize) -> String {
+        if count > 99 { "99+".to_owned() } else { count.to_string() }
+    }
+}
+
+struct DraggedProjectEntryView {
+    selection: SelectedEntry,
+    icon: SvgIcon,
+    filename: String,
+    click_offset: Point<Pixels>,
+    selections: Arc<[SelectedEntry]>,
+}
+
+/// The last entry of `root_id`'s subtree, given entries in depth-first order.
+fn last_entry_in_subtree<'a>(
+    entries: impl IntoIterator<Item = (ProjectEntryId, &'a RelPath)>,
+    root_id: ProjectEntryId,
+) -> Option<ProjectEntryId> {
+    let mut entries = entries.into_iter().skip_while(|(id, _)| *id != root_id);
+    let (_, root_path) = entries.next()?;
+    Some(entries.take_while(|(_, path)| path.starts_with(root_path)).last().map_or(root_id, |(id, _)| id))
+}
+
+#[cfg(test)]
+mod tests {
+    use path::rel_path::RelPath;
+    use worktree::ProjectEntryId;
+
+    use super::last_entry_in_subtree;
+
+    #[test]
+    fn last_entry_in_subtree_works() {
+        let paths =
+            ["", "a", "a/b", "a/b/c", "a/d", "ab", "e"].map(|path| RelPath::new(path.as_ref()).unwrap().into_owned());
+        let entries = || paths.iter().enumerate().map(|(ix, path)| (ProjectEntryId::from_usize(ix), path.as_ref()));
+        let id = ProjectEntryId::from_usize;
+
+        assert_eq!(last_entry_in_subtree(entries(), id(0)), Some(id(6)));
+        // `ab` shares the `a` prefix but is not inside `a`.
+        assert_eq!(last_entry_in_subtree(entries(), id(1)), Some(id(4)));
+        assert_eq!(last_entry_in_subtree(entries(), id(2)), Some(id(3)));
+        assert_eq!(last_entry_in_subtree(entries(), id(4)), Some(id(4)));
+        assert_eq!(last_entry_in_subtree(entries(), id(6)), Some(id(6)));
+        assert_eq!(last_entry_in_subtree(entries(), id(9)), None);
     }
 }

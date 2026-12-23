@@ -4,8 +4,8 @@ use gpui::Context;
 use lsp::LanguageServerId;
 use lsp::LanguageServerName;
 
-use crate::LspStore;
 use crate::lsp_store;
+use crate::lsp_store::LspStore;
 
 pub const RUST_ANALYZER_NAME: LanguageServerName = LanguageServerName::new_static("rust-analyzer");
 

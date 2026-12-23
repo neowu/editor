@@ -35,21 +35,21 @@ use gpui::Window;
 use gpui::div;
 use project::Project;
 
-use crate::Member;
-use crate::Pane;
-use crate::PaneAxis;
-use crate::PaneGroup;
-use crate::PaneRenderContext;
-use crate::PaneSearchBarCallbacks;
 use crate::Workspace;
-use crate::WorkspaceMode;
 use crate::item::ItemHandle;
 use crate::pane;
 use crate::pane::EmptyPaneHints;
+use crate::pane::Pane;
+use crate::pane::PaneSearchBarCallbacks;
+use crate::pane_group::Member;
+use crate::pane_group::PaneAxis;
+use crate::pane_group::PaneGroup;
+use crate::pane_group::PaneRenderContext;
 use crate::persistence::model::SerializedTerminalGroup;
 use crate::persistence::model::SerializedTerminalPane;
 use crate::persistence::model::SerializedTerminalTab;
 use crate::restored_active_pane;
+use crate::workspace_mode::WorkspaceMode;
 
 /// What terminal mode needs from the terminal crate.
 pub trait TerminalModeDelegate: 'static {

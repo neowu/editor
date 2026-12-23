@@ -1,13 +1,13 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::MarkedString;
-use crate::MarkupContent;
-use crate::MarkupKind;
-use crate::Range;
-use crate::TextDocumentPositionParams;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::TextDocumentPositionParams;
+use crate::markup::MarkedString;
+use crate::markup::MarkupContent;
+use crate::markup::MarkupKind;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::WorkDoneProgressOptions;
 
 #[derive(Debug, Eq, PartialEq, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

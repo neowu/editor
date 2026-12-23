@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::time::Duration;
 
 use actions::editor::CodeActionSource;
 use actions::editor::ToggleCodeActions;
@@ -39,11 +40,12 @@ use workspace::tasks::ScheduledTaskResult;
 
 use crate::Editor;
 use crate::EditorStyle;
-use crate::UPDATE_DEBOUNCE;
 use crate::display_map::DisplayPoint;
 use crate::display_map::DisplayRow;
 use crate::display_map::DisplaySnapshot;
 use crate::display_map::ToDisplayPoint as _;
+
+const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 pub(super) struct RunnableData {

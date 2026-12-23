@@ -74,8 +74,10 @@ use terminal::TaskState;
 use terminal::TaskStatus;
 use terminal::Terminal;
 use terminal::TerminalBounds;
+use terminal_element::ImeState;
 use terminal_element::TerminalElement;
 use terminal_panel::TerminalPanel;
+use terminal_path_like_target::HoverTarget;
 use terminal_path_like_target::hover_path_like_target;
 use terminal_path_like_target::open_path_like_target;
 use terminal_scrollbar::TerminalScrollHandle;
@@ -125,10 +127,6 @@ pub mod terminal_panel;
 mod terminal_path_like_target;
 mod terminal_scrollbar;
 
-struct ImeState {
-    marked_text: String,
-}
-
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
 pub fn init(workspace_actions: &mut WorkspaceActions, cx: &mut App) {
@@ -157,12 +155,6 @@ pub(crate) struct TerminalView {
     rename_editor: Option<Entity<Editor>>,
     rename_editor_subscription: Option<Subscription>,
     terminal_subscriptions: Vec<Subscription>,
-}
-
-#[derive(Debug)]
-struct HoverTarget {
-    tooltip: String,
-    hovered_word: HoveredWord,
 }
 
 impl EventEmitter<Event> for TerminalView {}

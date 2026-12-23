@@ -1,4 +1,3 @@
-use std::any;
 use std::any::Any;
 use std::any::TypeId;
 use std::borrow::Cow;
@@ -12,10 +11,7 @@ use std::collections::VecDeque;
 use std::collections::hash_map;
 use std::fmt;
 use std::fmt::Debug;
-use std::fmt::Formatter;
 use std::mem;
-use std::ops::Deref;
-use std::ops::DerefMut;
 use std::ops::Not;
 use std::ops::Range;
 use std::ops::RangeInclusive;
@@ -46,33 +42,23 @@ use aho_corasick::AhoCorasick;
 use aho_corasick::AhoCorasickBuilder;
 use aho_corasick::BuildError;
 use blink_manager::BlinkManager;
-use code_context_menus::AvailableCodeAction;
-use code_context_menus::CodeActionContents;
-use code_context_menus::CodeActionsItem;
-use code_context_menus::CodeActionsMenu;
+use code_actions::CodeActionsForSelection;
 use code_context_menus::CodeContextMenu;
-use code_context_menus::CompletionsMenu;
+use code_context_menus::CompletionId;
 use code_context_menus::ContextMenuOrigin;
 use cursor_motion::CursorMotionStates;
 use diagnostics::ActiveDiagnostic;
-use diagnostics::GlobalDiagnosticRenderer;
 use diagnostics::InlineDiagnostic;
-use display_map::BlockId;
 use display_map::BlockProperties;
-use display_map::ChunkRendererId;
-use display_map::ChunkReplacement;
-use display_map::Crease;
 use display_map::CustomBlockId;
 use display_map::DisplayMap;
 use display_map::DisplayRow;
 use display_map::DisplaySnapshot;
-use display_map::HighlightStyles;
-use display_map::StickyHeaderExcerpt;
-use display_map::ToDisplayPoint;
+use display_map::ToDisplayPoint as _;
 use document_colors::LspColorData;
 use document_links::LspDocumentLinks;
+use element::GutterHoverButton;
 use element::LineCache;
-use element::LineWithInvisibles;
 use element::MinimapInputs;
 use element::MinimapRefresh;
 use element::PositionMap;
@@ -83,7 +69,6 @@ use futures::future::Shared;
 use fuzzy::StringMatch;
 use fuzzy::StringMatchCandidate;
 use git::blame::GlobalBlameRenderer;
-use gpui::AbsoluteLength;
 use gpui::Action as _;
 use gpui::AnyElement;
 use gpui::App;
@@ -117,7 +102,6 @@ use gpui::PaintQuad;
 use gpui::ParentElement;
 use gpui::Pixels;
 use gpui::PressureStage;
-use gpui::Rems;
 use gpui::Render;
 use gpui::SharedString;
 use gpui::Size;
@@ -125,7 +109,6 @@ use gpui::StatefulInteractiveElement as _;
 use gpui::Styled;
 use gpui::Subscription;
 use gpui::Task;
-use gpui::TextRun;
 use gpui::TextStyle;
 use gpui::TextStyleRefinement;
 use gpui::TypeIdHashBuilder;
@@ -143,13 +126,13 @@ use gpui::px;
 use gpui::relative;
 use gpui::rems;
 use gpui::size;
-use hover_links::HoverLink;
+use highlights::BackgroundHighlight;
+use highlights::NavigationTargetOverlay;
+use highlights::RowHighlight;
 use hover_links::HoveredLinkState;
-use hover_links::find_file;
 use hover_popover::HoverState;
 use hover_popover::hide_hover;
 use indent_guides::ActiveIndentGuidesState;
-use inlays::InlaySplice;
 use inlays::inlay_hints::InlayHintRefreshReason;
 use language::AutoindentMode;
 use language::BlockCommentConfig;
@@ -178,13 +161,14 @@ use language::language_settings::WordsCompletionMode;
 use language::point_to_lsp;
 use linked_editing_ranges::refresh_linked_ranges;
 use lsp::LanguageServerId;
+use lsp_actions::TransactionSelections;
+use lsp_actions::make_inlay_hints_style;
 use lsp_types::CompletionItemKind;
 use lsp_types::CompletionTriggerKind;
 use lsp_types::InsertTextFormat;
 use lsp_types::InsertTextMode;
 use mouse_context_menu::MouseContextMenu;
 use multi_buffer::Anchor;
-use multi_buffer::AnchorRangeExt as _;
 use multi_buffer::BufferOffset;
 use multi_buffer::ExcerptBoundaryInfo;
 use multi_buffer::ExcerptRange;
@@ -199,9 +183,11 @@ use multi_buffer::MultiBufferSnapshot;
 use multi_buffer::PathKey;
 use multi_buffer::ToOffset;
 use multi_buffer::ToPoint;
+use navigation::ChangeList;
 use project::CodeAction;
 use project::Completion;
 use project::CompletionDisplayOptions;
+use project::CompletionDocumentation;
 use project::CompletionIntent;
 use project::CompletionResponse;
 use project::CompletionSource;
@@ -210,7 +196,6 @@ use project::Project;
 use project::ProjectPath;
 use project::ProjectTransaction;
 use project::git_store::GitStoreEvent;
-use project::lsp_store::CompletionDocumentation;
 use project::lsp_store::OpenLspBufferHandle;
 use refineable::Refineable as _;
 use regex::Regex;
@@ -219,16 +204,28 @@ use rope::Point;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use scroll::Autoscroll;
+use scroll::NextScrollCursorCenterTopBottom;
 use scroll::ScrollAnchor;
 use scroll::ScrollManager;
 use scroll::SharedScrollAnchor;
-use selections_collection::MutableSelectionsCollection;
+use selection::AddSelectionsState;
+use selection::ColumnarSelectionState;
+use selection::DeferredSelectionEffectsState;
+use selection::SelectNextState;
+use selection::SelectSyntaxNodeHistory;
+use selection::SelectSyntaxNodeScrollBehavior;
+use selection::SelectionHistoryEntry;
+use selection::SelectionHistoryMode;
 use selections_collection::SelectionsCollection;
 use serde::Deserialize;
 use serde::Serialize;
 use smallvec::SmallVec;
 use smallvec::smallvec;
+use snapshot::SearchResultsHold;
+use snapshot::SettledScrollRange;
 use snippet::Snippet;
+use snippets::InvalidationStack;
+use snippets::SnippetState;
 use sum_tree::Bias;
 use text::BufferId;
 use text::FromAnchor;
@@ -239,7 +236,6 @@ use text::TransactionId;
 use theme::CursorColors;
 use theme::StatusColors;
 use theme::SyntaxTheme;
-use theme::Theme;
 use theme::built_in;
 use theme::built_in::BUFFER_LINE_HEIGHT;
 use theme::built_in::UNNECESSARY_CODE_FADE;
@@ -267,19 +263,12 @@ use workspace::WorkspaceActions;
 use workspace::item::ItemBufferKind;
 use workspace::item::ItemHandle;
 use workspace::notifications::NotifyTaskExt as _;
-use workspace::searchable::Direction;
 use workspace::searchable::SelectSearchOptions;
 
-use crate::code_context_menus::CompletionsMenuSource;
-use crate::hover_links::find_url;
-use crate::hover_links::find_url_from_range;
 use crate::inlays::inlay_hints::LspInlayHintData;
 use crate::mouse_context_menu::MenuPosition;
-use crate::runnables::ResolvedTasks;
 use crate::runnables::RunnableData;
 use crate::runnables::RunnableTaskStatus;
-use crate::scroll::ScrollOffset;
-use crate::selections_collection::resolve_selections_wrapping_blocks;
 use crate::semantic_tokens::SemanticTokenState;
 
 pub mod blink_manager;
@@ -336,35 +325,38 @@ mod split_editor_view;
 mod text_transform;
 mod workspace_actions;
 
-pub(crate) use completions::split_words;
+pub use code_context_menus::styled_runs_for_code_label;
 pub use diagnostics::DiagnosticRenderer;
 pub use diagnostics::set_diagnostic_renderer;
-pub(crate) use display_map::ChunkRenderer;
-pub(crate) use display_map::ChunkRendererContext;
 pub use display_map::DisplayPoint;
 pub(crate) use display_map::FoldPlaceholder;
 pub use display_map::HighlightKey;
 pub(crate) use display_map::NavigationOverlayKey;
-pub(crate) use display_map::PointForPosition;
 pub use display_map::SemanticTokenHighlight;
+pub use element::ConflictsOurs;
+pub use element::ConflictsOursMarker;
+pub use element::ConflictsOuter;
+pub use element::ConflictsTheirs;
+pub use element::ConflictsTheirsMarker;
 pub use element::CursorLayout;
 pub use element::EditorElement;
+pub(crate) use element::FocusedBlock;
 pub use element::HighlightedRange;
 pub use element::HighlightedRangeLine;
 pub use element::MATCH_BOX_CORNER_RADIUS;
 pub use element::MATCH_BOX_INSET;
+pub(crate) use element::MINIMAP_FONT_SIZE;
 pub use element::install_actions;
 pub use git::DefaultDiffHunkRenderer;
 pub use git::DiffHunkRenderer;
-pub(crate) use git::DisplayDiffHunk;
 pub use git::HiddenDiffHunkRenderer;
 pub use git::HiddenUnstagedDiffHunkRenderer;
 pub use git::blame::BlameRenderer;
 pub use git::blame::GitBlame;
 pub use git::set_blame_renderer;
+pub use highlights::RowHighlightOptions;
 pub use hover_popover::hover_markdown_style;
 pub use items::MAX_TAB_TITLE_LEN;
-pub(crate) use linked_editing_ranges::LinkedEdits;
 pub(crate) use lsp_ext::lsp_tasks;
 pub(crate) use semantics_provider::CodeActionProvider;
 pub(crate) use semantics_provider::CompletionProvider;
@@ -376,37 +368,14 @@ pub use split::SplittableEditor;
 pub use workspace_actions::format_file_locations;
 
 const FILE_HEADER_HEIGHT: u32 = 2;
-const BUFFER_HEADER_PADDING: Rems = rems(0.25);
 const MULTI_BUFFER_EXCERPT_HEADER_HEIGHT: u32 = 1;
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
-const LSP_HIGHLIGHT_DEBOUNCE: Duration = Duration::from_millis(75);
-const INLINE_DIAGNOSTICS_DEBOUNCE: Duration = Duration::from_millis(150);
-const PULL_DIAGNOSTICS_DEBOUNCE: Duration = Duration::from_millis(50);
-/// Gap between a line's end and its inline diagnostic, in columns.
-pub(crate) const INLINE_DIAGNOSTICS_PADDING_COLUMNS: f32 = 4.0;
-/// Lines added to an excerpt per expand step.
-pub(crate) const EXPAND_EXCERPT_LINES: u32 = 20;
 const MAX_LINE_LEN: usize = 1024;
 /// Reserve gutter space for this many line number digits, to avoid resizes as files grow.
 pub(crate) const MIN_LINE_NUMBER_DIGITS: usize = 4;
-const MIN_NAVIGATION_HISTORY_ROW_DELTA: i64 = 10;
 const MAX_SELECTION_HISTORY_LEN: usize = 1024;
 
-const CODE_ACTIONS_DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(250);
-const SELECTION_HIGHLIGHT_DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(100);
-
-pub(crate) const CODE_ACTION_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const FORMAT_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const SCROLL_CENTER_TOP_BOTTOM_DEBOUNCE_TIMEOUT: Duration = Duration::from_secs(1);
 const LSP_REQUEST_DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(50);
-
-pub(crate) const MINIMAP_FONT_SIZE: AbsoluteLength = AbsoluteLength::Pixels(px(2.));
-
-pub struct ConflictsOuter(!);
-pub struct ConflictsOurs(!);
-pub struct ConflictsTheirs(!);
-pub struct ConflictsOursMarker(!);
-pub struct ConflictsTheirsMarker(!);
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Navigated {
@@ -554,30 +523,6 @@ impl Default for EditorStyle {
     }
 }
 
-fn make_inlay_hints_style() -> HighlightStyle {
-    let show_background = INLAY_HINTS.show_background;
-
-    let mut style = theme::theme().syntax().style_for_name("hint").unwrap_or_default();
-
-    if style.color.is_none() {
-        style.color = Some(theme::theme().status().hint);
-    }
-
-    if !show_background {
-        style.background_color = None;
-        return style;
-    }
-
-    if style.background_color.is_none() {
-        style.background_color = Some(theme::theme().status().hint_background);
-    }
-
-    style
-}
-
-type CompletionId = usize;
-
-type BackgroundHighlight = (Arc<dyn Fn(&usize, &Theme) -> Hsla + Send + Sync>, Arc<[Range<Anchor>]>);
 type GutterHighlight = (fn(&App) -> Hsla, Vec<Range<Anchor>>);
 
 #[derive(Default)]
@@ -661,72 +606,6 @@ impl ChangeLocation {
     }
 }
 
-/// A set of caret positions, registered when the editor was edited.
-struct ChangeList {
-    changes: Vec<ChangeLocation>,
-    /// Currently "selected" change.
-    position: Option<usize>,
-}
-
-impl ChangeList {
-    const fn new() -> Self {
-        Self { changes: Vec::new(), position: None }
-    }
-
-    /// Returns the caret positions of the next change in `direction`; at the end of the list it keeps
-    /// returning that change until the direction flips.
-    fn next_change(&mut self, count: usize, direction: Direction) -> Option<&[Anchor]> {
-        if self.changes.is_empty() {
-            return None;
-        }
-
-        let prev = self.position.unwrap_or(self.changes.len());
-        let next = if direction == Direction::Prev {
-            prev.saturating_sub(count)
-        } else {
-            (prev + count).min(self.changes.len() - 1)
-        };
-        self.position = Some(next);
-        self.changes.get(next).map(ChangeLocation::locations)
-    }
-
-    /// Adds a new change to the list, resetting the change list position.
-    fn push_to_change_list(&mut self, group: bool, new_positions: Vec<Anchor>) {
-        self.position.take();
-        if let Some(last) = self.changes.last_mut()
-            && group
-        {
-            last.current = Some(new_positions);
-        } else {
-            self.changes.push(ChangeLocation { original: new_positions, current: None });
-        }
-    }
-
-    fn last(&self) -> Option<&[Anchor]> {
-        self.changes.last().map(ChangeLocation::locations)
-    }
-}
-
-impl Default for ChangeList {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-enum ColumnarSelectionState {
-    FromMouse { selection_tail: Anchor, display_point: Option<DisplayPoint> },
-    FromSelection { selection_tail: Anchor },
-}
-
-/// Copy-file-location button shown when hovering a gutter row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct GutterHoverButton {
-    display_row: DisplayRow,
-    /// There's a small debounce between hovering over the line and showing the button.
-    /// We don't want to show it when moving the mouse from editor to e.g. project panel.
-    is_active: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum LspDataKind {
     PullDiagnostics,
@@ -735,37 +614,11 @@ enum LspDataKind {
     FoldingRanges,
 }
 
-enum CodeActionsForSelection {
-    None,
-    Fetching(Shared<Task<Option<ActionFetchReady>>>),
-    Ready(ActionFetchReady),
-}
-
-#[derive(Clone)]
-struct ActionFetchReady {
-    location: Location,
-    actions: Rc<[AvailableCodeAction]>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SearchResultsStatus {
     pub pending: bool,
     pub results_stale: bool,
     pub query_confirmed: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct SearchResultsHold {
-    status: SearchResultsStatus,
-    min_line_number_digits: usize,
-    settled_scroll_range: Option<SettledScrollRange>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct SettledScrollRange {
-    range: Size<Pixels>,
-    editor_width: Pixels,
-    editor_bounds_size: Size<Pixels>,
 }
 
 type CustomContextMenu =
@@ -949,28 +802,6 @@ pub struct Editor {
     spell_check: Option<spell_check::SpellCheckState>,
 }
 
-const fn debounce_value(debounce_ms: u64) -> Option<Duration> {
-    if debounce_ms > 0 { Some(Duration::from_millis(debounce_ms)) } else { None }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-enum NextScrollCursorCenterTopBottom {
-    #[default]
-    Center,
-    Top,
-    Bottom,
-}
-
-impl NextScrollCursorCenterTopBottom {
-    const fn next(self) -> Self {
-        match self {
-            Self::Center => Self::Top,
-            Self::Top => Self::Bottom,
-            Self::Bottom => Self::Center,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct EditorSnapshot {
     mode: EditorMode,
@@ -987,21 +818,6 @@ pub struct EditorSnapshot {
     placeholder_text: Option<SharedString>,
     scroll_anchor: SharedScrollAnchor,
     gutter_hovered: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct NavigationTargetOverlay {
-    target_range: Range<Anchor>,
-    label: NavigationOverlayLabel,
-    covered_text_range: Option<Range<Anchor>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct NavigationOverlayLabel {
-    text: SharedString,
-    text_color: Hsla,
-    x_offset: Pixels,
-    scale_factor: f32,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -1042,23 +858,6 @@ struct CharacterDimensions {
     line_height: Pixels,
 }
 
-#[derive(Clone, Debug)]
-struct SelectionHistoryEntry {
-    selections: Arc<[Selection<Anchor>]>,
-    select_next_state: Option<SelectNextState>,
-    select_prev_state: Option<SelectNextState>,
-    add_selections_state: Option<AddSelectionsState>,
-}
-
-#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
-enum SelectionHistoryMode {
-    #[default]
-    Normal,
-    Undoing,
-    Redoing,
-    Skipping,
-}
-
 #[derive(Debug)]
 /// Defaults: nav history if the cursor moved >10 lines, re-trigger completions, scroll to fit.
 /// Jumps always record history; vim scrolling never does. Jumps opt into unfolding with [`Self::unfold`].
@@ -1097,21 +896,6 @@ impl SelectionEffects {
     pub const fn nav_history(self, nav_history: bool) -> Self {
         Self { nav_history: Some(nav_history), ..self }
     }
-}
-
-struct DeferredSelectionEffectsState {
-    changed: bool,
-    effects: SelectionEffects,
-    old_cursor_position: Anchor,
-    history_entry: SelectionHistoryEntry,
-}
-
-#[derive(Clone, Debug)]
-struct TransactionSelections {
-    undo: Arc<[Selection<Anchor>]>,
-    redo: Option<Arc<[Selection<Anchor>]>>,
-    undo_add_selections_state: Option<AddSelectionsState>,
-    redo_add_selections_state: Option<AddSelectionsState>,
 }
 
 #[derive(Default)]
@@ -1201,52 +985,6 @@ impl SelectionHistory {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct RowHighlightOptions {
-    pub autoscroll: bool,
-    pub include_gutter: bool,
-}
-
-impl Default for RowHighlightOptions {
-    fn default() -> Self {
-        Self { autoscroll: Default::default(), include_gutter: true }
-    }
-}
-
-struct RowHighlight {
-    index: usize,
-    range: Range<Anchor>,
-    color: fn(&App) -> Hsla,
-    options: RowHighlightOptions,
-    type_id: TypeId,
-}
-
-#[derive(Clone, Debug)]
-struct AddSelectionsState {
-    groups: Vec<AddSelectionsGroup>,
-    skip_soft_wrap: bool,
-}
-
-#[derive(Clone, Debug)]
-struct AddSelectionsGroup {
-    above: bool,
-    stack: Vec<usize>,
-    goal_source: Option<Range<Anchor>>,
-}
-
-#[derive(Clone)]
-struct SelectNextState {
-    query: AhoCorasick,
-    wordwise: bool,
-    done: bool,
-}
-
-impl Debug for SelectNextState {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct(any::type_name::<Self>()).field("wordwise", &self.wordwise).field("done", &self.done).finish()
-    }
-}
-
 #[derive(Debug)]
 struct AutocloseRegion {
     selection_id: usize,
@@ -1258,15 +996,6 @@ struct AutocloseRegion {
 pub(crate) const ACTIVE_TABSTOP_OPACITY: f32 = 0.8;
 /// Corner radius of a tabstop outline, as a fraction of the line height.
 pub(crate) const TABSTOP_CORNER_RADIUS: f32 = 0.15;
-
-#[derive(Debug)]
-struct SnippetState {
-    /// The inserted text, one range per insertion.
-    spans: Vec<Range<Anchor>>,
-    ranges: Vec<Vec<Range<Anchor>>>,
-    active_index: usize,
-    choices: Vec<Option<Vec<String>>>,
-}
 
 pub struct RenameTarget {
     range: Range<text::Anchor>,
@@ -1280,39 +1009,8 @@ pub(crate) struct RenameState {
     language_server_id: Option<LanguageServerId>,
 }
 
-struct InvalidationStack<T>(Vec<T>);
-
 // selections, scroll behavior, was newest selection reversed
 type SelectSyntaxNodeHistoryState = (Box<[Selection<Anchor>]>, SelectSyntaxNodeScrollBehavior, bool);
-
-#[derive(Default)]
-struct SelectSyntaxNodeHistory {
-    stack: Vec<SelectSyntaxNodeHistoryState>,
-    // disable temporarily to allow changing selections without losing the stack
-    disable_clearing: bool,
-}
-
-impl SelectSyntaxNodeHistory {
-    pub(crate) fn try_clear(&mut self) {
-        if !self.disable_clearing {
-            self.stack.clear();
-        }
-    }
-
-    pub(crate) fn push(&mut self, selection: SelectSyntaxNodeHistoryState) {
-        self.stack.push(selection);
-    }
-
-    pub(crate) fn pop(&mut self) -> Option<SelectSyntaxNodeHistoryState> {
-        self.stack.pop()
-    }
-}
-
-enum SelectSyntaxNodeScrollBehavior {
-    CursorTop,
-    FitSelection,
-    CursorBottom,
-}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NavigationData {
@@ -1333,11 +1031,6 @@ pub enum GotoDefinitionKind {
 pub(crate) enum FormatTarget {
     Buffers(FxHashSet<Entity<Buffer>>),
     Ranges(Vec<Range<MultiBufferPoint>>),
-}
-
-pub(crate) struct FocusedBlock {
-    id: BlockId,
-    focus_handle: WeakFocusHandle,
 }
 
 #[derive(Clone, Debug)]
@@ -2984,18 +2677,6 @@ impl Editor {
     }
 }
 
-fn column_pixels(style: &EditorStyle, column: usize, window: &Window) -> Pixels {
-    let font_size = style.text.font_size.to_pixels(window.rem_size());
-    let layout = window.text_system().shape_line(
-        SharedString::from(" ".repeat(column)),
-        font_size,
-        &[TextRun { len: column, font: style.text.font(), color: Hsla::default(), ..Default::default() }],
-        None,
-    );
-
-    layout.width
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
     InputIgnored {
@@ -3112,101 +2793,6 @@ fn any_range_touches<T: Ord>(ranges: impl IntoIterator<Item = Range<T>>, head: &
     ranges.into_iter().any(|range| range.start < range.end && &range.start <= head && head <= &range.end)
 }
 
-impl InvalidationStack<SnippetState> {
-    /// Drops snippets until every cursor is inside the top one's text or on one of its tabstops,
-    /// and makes the tabstop under `newest_head` its active one.
-    fn invalidate<S>(&mut self, selections: &[Selection<S>], newest_head: &Anchor, buffer: &MultiBufferSnapshot)
-    where
-        S: Clone + ToOffset,
-    {
-        let newest_head = newest_head.to_offset(buffer);
-        while let Some(snippet) = self.last_mut() {
-            let tabstops = snippet
-                .ranges
-                .iter()
-                .map(|ranges| ranges.iter().map(|range| range.to_offset(buffer)).collect())
-                .collect::<Vec<Vec<_>>>();
-            let ranges = snippet.spans.iter().map(|range| range.to_offset(buffer));
-            let ranges = ranges.chain(tabstops.iter().flatten().cloned()).collect::<Vec<_>>();
-            if selections
-                .iter()
-                .all(|selection| any_range_touches(ranges.iter().cloned(), &selection.head().to_offset(buffer)))
-                && let Some(active_index) = snippets::tabstop_after_move(&tabstops, snippet.active_index, newest_head)
-            {
-                snippet.active_index = active_index;
-                break;
-            }
-            self.pop();
-        }
-    }
-}
-
-impl<T> Default for InvalidationStack<T> {
-    fn default() -> Self {
-        Self(Vec::default())
-    }
-}
-
-impl<T> Deref for InvalidationStack<T> {
-    type Target = Vec<T>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T> DerefMut for InvalidationStack<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-pub fn styled_runs_for_code_label<'a>(
-    label: &'a CodeLabel,
-    syntax_theme: &'a SyntaxTheme,
-    cursor_colors: &'a CursorColors,
-) -> impl 'a + Iterator<Item = (Range<usize>, HighlightStyle)> {
-    let fade_out = HighlightStyle { fade_out: Some(0.35), ..Default::default() };
-
-    let desc_start = label.filter_range.end;
-    let fade_run =
-        (label.runs.is_empty() && desc_start < label.text.len()).then_some((desc_start..label.text.len(), fade_out));
-
-    let mut prev_end = label.filter_range.end;
-    fade_run.into_iter().chain(label.runs.iter().enumerate().flat_map(move |(ix, (range, highlight_id))| {
-        let style = if *highlight_id == language::HighlightId::TABSTOP_INSERT_ID {
-            HighlightStyle { color: Some(cursor_colors.cursor), ..Default::default() }
-        } else if *highlight_id == language::HighlightId::TABSTOP_REPLACE_ID {
-            HighlightStyle { background_color: Some(cursor_colors.selection), ..Default::default() }
-        } else if let Some(style) = syntax_theme.get(*highlight_id).copied() {
-            style
-        } else {
-            return SmallVec::default();
-        };
-
-        let mut runs = SmallVec::<[(Range<usize>, HighlightStyle); 3]>::new();
-        let muted_style = style.highlight(fade_out);
-        if range.start >= label.filter_range.end {
-            if range.start > prev_end {
-                runs.push((prev_end..range.start, fade_out));
-            }
-            runs.push((range.clone(), muted_style));
-        } else if range.end <= label.filter_range.end {
-            runs.push((range.clone(), style));
-        } else {
-            runs.push((range.start..label.filter_range.end, style));
-            runs.push((label.filter_range.end..range.end, muted_style));
-        }
-        prev_end = cmp::max(prev_end, range.end);
-
-        if ix + 1 == label.runs.len() && label.text.len() > prev_end {
-            runs.push((prev_end..label.text.len(), fade_out));
-        }
-
-        runs
-    }))
-}
-
 pub trait RangeToAnchorExt: Sized {
     fn to_anchors(self, snapshot: &MultiBufferSnapshot) -> Range<Anchor>;
 
@@ -3305,14 +2891,6 @@ impl RowRangeExt for Range<DisplayRow> {
         (self.start.0..self.end.0).map(DisplayRow)
     }
 }
-
-/// If select range has more than one line, we
-/// just point the cursor to range.start.
-const fn collapse_multiline_range(range: Range<Point>) -> Range<Point> {
-    if range.start.row == range.end.row { range } else { range.start..range.start }
-}
-
-const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LineHighlight {

@@ -94,23 +94,24 @@ use objc2_quartz_core::CALayerDelegate;
 use parking_lot::Mutex;
 use raw_window_handle as rwh;
 
-use crate::MacDisplay;
-use crate::NSRange;
-use crate::NSStringExt as _;
 use crate::carbon::TISCopyCurrentKeyboardInputSource;
 use crate::carbon::TISGetInputSourceProperty;
 use crate::carbon::kTISPropertyInputSourceIsASCIICapable;
 use crate::carbon::kTISPropertyInputSourceType;
 use crate::carbon::kTISTypeKeyboardInputMode;
+use crate::display::MacDisplay;
 use crate::display_link::MetalFrameSource;
 use crate::display_link::MetalFrames;
 use crate::events::ESCAPE_KEY;
 use crate::events::platform_input_from_native;
+use crate::metal_renderer;
 use crate::ns::NSInteger;
 use crate::ns::NSNotFound;
 use crate::ns::NSPoint;
+use crate::ns::NSRange;
 use crate::ns::NSRect;
 use crate::ns::NSSize;
+use crate::ns::NSStringExt as _;
 use crate::ns::NSUInteger;
 use crate::ns::array_count;
 use crate::ns::array_iter;
@@ -118,8 +119,7 @@ use crate::ns::autorelease_pool;
 use crate::ns::drain;
 use crate::ns::id;
 use crate::ns::nil;
-use crate::ns_string;
-use crate::renderer;
+use crate::ns::ns_string;
 use crate::window_appearance;
 
 /// Borrows a raw `NSWindow` pointer as its typed objc2 counterpart.
@@ -584,7 +584,7 @@ struct MacWindowState {
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
     metal_frames: Rc<MetalFrames>,
-    renderer: renderer::Renderer,
+    renderer: metal_renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
@@ -839,7 +839,7 @@ impl MacWindow {
         cursor_visible: Arc<AtomicBool>,
         foreground_executor: ForegroundExecutor,
         background_executor: BackgroundExecutor,
-        renderer_context: renderer::Context,
+        renderer_context: metal_renderer::Context,
         marker: MainThreadMarker,
     ) -> Self {
         unsafe {
@@ -952,7 +952,7 @@ impl MacWindow {
                 cursor_style: CursorStyle::Arrow,
                 cursor_visible,
                 metal_frames: Rc::clone(&metal_frames),
-                renderer: renderer::Renderer::new(renderer_context, false),
+                renderer: metal_renderer::Renderer::new(renderer_context, false),
                 request_frame_callback: None,
                 event_callback: None,
                 activate_callback: None,

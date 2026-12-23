@@ -68,11 +68,11 @@ use super::LspStoreEvent;
 use super::WORKSPACE_DIAGNOSTICS_REPULL_DELAY;
 use super::WORKSPACE_DIAGNOSTICS_TOKEN_START;
 use super::capabilities::dynamic_text_document_registration_allows_buffer;
-use crate::LspPullDiagnostics;
-use crate::ProjectPath;
-use crate::PulledDiagnostics;
+use crate::lsp_data::LspPullDiagnostics;
+use crate::lsp_data::PulledDiagnostics;
 use crate::lsp_store::lsp_command::GetDocumentDiagnostics;
 use crate::lsp_store::lsp_command::file_path_to_lsp_url;
+use crate::project_path::ProjectPath;
 
 #[derive(Debug)]
 pub(crate) struct DocumentDiagnosticsUpdate<'a, D> {

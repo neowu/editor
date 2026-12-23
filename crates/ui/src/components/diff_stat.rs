@@ -10,12 +10,12 @@ use gpui::StatefulInteractiveElement as _;
 use gpui::Styled as _;
 use gpui::Window;
 
-use crate::Color;
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::LabelSize;
-use crate::Tooltip;
-use crate::h_flex;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::label::LabelSize;
+use crate::components::stack::h_flex;
+use crate::components::tooltip::Tooltip;
+use crate::styles::Color;
 
 #[derive(IntoElement)]
 pub struct DiffStat {

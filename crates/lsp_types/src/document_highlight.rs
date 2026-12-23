@@ -1,12 +1,12 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::DynamicRegistrationClientCapabilities;
-use crate::PartialResultParams;
-use crate::Range;
-use crate::TextDocumentPositionParams;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::TextDocumentPositionParams;
 use crate::lsp_enum::lsp_enum;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::DynamicRegistrationClientCapabilities;
 
 pub type DocumentHighlightClientCapabilities = DynamicRegistrationClientCapabilities;
 

@@ -11,8 +11,8 @@ use gpui::div;
 use gpui::px;
 use smallvec::SmallVec;
 
+use crate::components::stack::v_flex;
 use crate::traits::styled_ext::StyledExt as _;
-use crate::v_flex;
 
 /// Y height added beyond the size of the contents.
 pub const POPOVER_Y_PADDING: Pixels = px(8.);

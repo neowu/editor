@@ -1,7 +1,16 @@
 use std::collections::BTreeMap;
 use std::mem;
+use std::ops;
 
+use buffer_diff::BufferDiff;
+use buffer_diff::BufferDiffEvent;
+use buffer_diff::BufferDiffSnapshot;
+use buffer_diff::DiffChanged;
 use gpui::App;
+use gpui::Context;
+use gpui::Entity;
+use language::Buffer;
+use language::BufferSnapshot;
 use rope::TextSummary;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
@@ -18,19 +27,19 @@ use super::BufferState;
 use super::BufferStateSnapshot;
 use super::BufferStatus;
 use super::DiffChangeKind;
-use super::DiffState;
-use super::DiffStateSnapshot;
 use super::DiffTransform;
 use super::DiffTransformHunkInfo;
 use super::Excerpt;
 use super::ExcerptSummary;
-use super::MBTextSummary;
 use super::MultiBuffer;
-use super::MultiBufferOffset;
 use super::MultiBufferSnapshot;
 use super::dimension::ExcerptDimension;
 use super::dimension::ExcerptOffset;
+use super::dimension::MBTextSummary;
+use super::dimension::MultiBufferOffset;
 use super::find_diff_state;
+use crate::DiffStateSummary;
+use crate::Event;
 
 impl MultiBuffer {
     pub(super) fn sync(&self, cx: &App) {
@@ -593,5 +602,105 @@ impl MultiBuffer {
             (),
         );
         did_extend
+    }
+}
+
+pub(crate) struct DiffState {
+    pub(crate) diff: Entity<BufferDiff>,
+    main_buffer: Option<Entity<Buffer>>,
+    _subscription: gpui::Subscription,
+}
+
+impl DiffState {
+    fn snapshot(&self, buffer_id: BufferId, cx: &App) -> DiffStateSnapshot {
+        DiffStateSnapshot {
+            buffer_id,
+            diff: self.diff.read(cx).snapshot(cx),
+            main_buffer: self.main_buffer.as_ref().map(|b| b.read(cx).snapshot()),
+        }
+    }
+
+    pub(crate) fn new(diff: Entity<BufferDiff>, cx: &mut Context<MultiBuffer>) -> Self {
+        DiffState {
+            _subscription: cx.subscribe(&diff, |this, diff, event, cx| match event {
+                BufferDiffEvent::DiffChanged(DiffChanged {
+                    changed_range,
+                    base_text_changed_range: _,
+                    extended_range,
+                    base_text_changed: _,
+                }) => {
+                    let use_extended = this.snapshot.borrow().use_extended_diff_range;
+                    let range = if use_extended { extended_range.clone() } else { changed_range.clone() };
+                    this.buffer_diff_changed(diff, range, cx);
+                    cx.emit(Event::BufferDiffChanged);
+                }
+                BufferDiffEvent::BaseTextChanged => {}
+            }),
+            diff,
+            main_buffer: None,
+        }
+    }
+
+    pub(crate) fn new_inverted(
+        diff: Entity<BufferDiff>,
+        main_buffer: Entity<Buffer>,
+        cx: &mut Context<MultiBuffer>,
+    ) -> Self {
+        let weak_main_buffer = main_buffer.downgrade();
+        DiffState {
+            _subscription: cx.subscribe(&diff, {
+                move |this, diff, event, cx| {
+                    let Some(main_buffer) = weak_main_buffer.upgrade() else {
+                        return;
+                    };
+                    match event {
+                        BufferDiffEvent::DiffChanged(DiffChanged {
+                            changed_range: _,
+                            base_text_changed_range,
+                            extended_range: _,
+                            base_text_changed: _,
+                        }) => {
+                            this.inverted_buffer_diff_changed(diff, main_buffer, base_text_changed_range.clone(), cx);
+                            cx.emit(Event::BufferDiffChanged);
+                        }
+                        BufferDiffEvent::BaseTextChanged => {}
+                    }
+                }
+            }),
+            diff,
+            main_buffer: Some(main_buffer),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct DiffStateSnapshot {
+    pub(crate) buffer_id: BufferId,
+    pub(crate) diff: BufferDiffSnapshot,
+    pub(crate) main_buffer: Option<BufferSnapshot>,
+}
+
+impl ops::Deref for DiffStateSnapshot {
+    type Target = BufferDiffSnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.diff
+    }
+}
+
+impl sum_tree::Item for DiffStateSnapshot {
+    type Summary = DiffStateSummary;
+
+    fn summary(&self, _cx: ()) -> DiffStateSummary {
+        let (added_rows, removed_rows) = self.diff.changed_row_counts();
+        DiffStateSummary { max_buffer_id: Some(self.buffer_id), added_rows, removed_rows }
+    }
+}
+
+impl sum_tree::KeyedItem for DiffStateSnapshot {
+    type Key = Option<BufferId>;
+
+    fn key(&self) -> Option<BufferId> {
+        Some(self.buffer_id)
     }
 }

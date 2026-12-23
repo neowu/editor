@@ -1,11 +1,11 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::Range;
-use crate::TextDocumentPositionParams;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::TextDocumentPositionParams;
 use crate::lsp_enum::lsp_enum;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::WorkDoneProgressOptions;
 
 #[derive(Debug, Eq, PartialEq, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

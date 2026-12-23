@@ -25,8 +25,8 @@ use workspace::item::Item as _;
 use workspace::item::ItemAttention;
 use workspace::notifications::NotificationId;
 
-use crate::TerminalPanel;
 use crate::TerminalView;
+use crate::terminal_panel::TerminalPanel;
 
 /// Work shorter than this finishes without a notification.
 const MIN_BUSY: Duration = Duration::from_secs(2);

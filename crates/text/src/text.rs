@@ -10,7 +10,6 @@ use std::iter;
 use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::ops::Range;
-use std::ops::Sub;
 use std::str;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -41,6 +40,7 @@ use sum_tree::SumTree;
 use sum_tree::Summary as _;
 use sum_tree::TreeSet;
 use undo_map::UndoMap;
+use undo_map::UndoOperation;
 
 mod anchor;
 mod locator;
@@ -52,6 +52,7 @@ mod undo_map;
 pub use anchor::Anchor;
 pub use anchor::AnchorRangeExt;
 pub use anchor::OffsetRangeExt;
+pub use patch::Edit;
 pub use patch::Patch;
 pub use selection::Selection;
 pub use selection::SelectionGoal;
@@ -386,33 +387,6 @@ struct Edits<'a, D: TextDimension, F: FnMut(&FragmentSummary) -> bool> {
     buffer_id: BufferId,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Edit<D> {
-    pub old: Range<D>,
-    pub new: Range<D>,
-}
-impl<D> Edit<D>
-where
-    D: PartialEq,
-{
-    fn is_empty(&self) -> bool {
-        self.old.start == self.old.end && self.new.start == self.new.end
-    }
-}
-
-impl<D, DDelta> Edit<D>
-where
-    D: Sub<D, Output = DDelta> + Copy,
-{
-    pub fn old_len(&self) -> DDelta {
-        self.old.end - self.old.start
-    }
-
-    pub fn new_len(&self) -> DDelta {
-        self.new.end - self.new.start
-    }
-}
-
 #[derive(Eq, PartialEq, Clone, Debug)]
 struct Fragment {
     id: Locator,
@@ -459,12 +433,6 @@ struct InsertionFragment {
 struct InsertionFragmentKey {
     timestamp: Lamport,
     split_offset: u32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct UndoOperation {
-    timestamp: Lamport,
-    counts: FxHashMap<Lamport, u32>,
 }
 
 /// Stores information about the indentation of a line (tabs and spaces).

@@ -14,21 +14,21 @@ use gpui::Window;
 use gpui::div;
 use gpui::relative;
 
-use crate::ButtonCommon as _;
-use crate::ButtonLike;
-use crate::ButtonLikeRounding;
-use crate::ButtonSize;
-use crate::ButtonStyle;
-use crate::Color;
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::LabelSize;
-use crate::SelectableButton as _;
-use crate::h_flex;
+use crate::components::button::button_like::ButtonCommon as _;
+use crate::components::button::button_like::ButtonLike;
+use crate::components::button::button_like::ButtonLikeRounding;
+use crate::components::button::button_like::ButtonSize;
+use crate::components::button::button_like::ButtonStyle;
+use crate::components::button::button_like::SelectableButton as _;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::label::LabelSize;
+use crate::components::stack::h_flex;
+use crate::components::stack::v_flex;
+use crate::styles::Color;
 use crate::traits::clickable::Clickable as _;
 use crate::traits::fixed::FixedWidth;
 use crate::traits::toggleable::Toggleable as _;
-use crate::v_flex;
 
 /// The position of a [`ToggleButton`] within a group of buttons.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

@@ -12,9 +12,10 @@
 ## Modules
 
 - Dependencies inside a crate point one way: the crate root uses the feature modules, and those use small shared modules (`git_ui::file_list`). Siblings do not use each other in a circle (`cargo lint` rule `module_cycle`).
-- The crate root is the front door for other crates (private `mod`, `pub use` of what they need) and the place for code that connects two children. Keep that wiring to short functions; logic belongs in a child.
-- Inside the crate, import an item from the module that owns it, not through a root re-export, which only hides the dependency.
-- To break a circle, in order of preference: move the shared item down into a module both can use; move the function to the module that uses it; merge modules that always change together; connect them in the root; use an event or callback when the lower module should not know who reacts. Types that are truly mutually recursive (`gpui`'s `App` and `Window`) keep the circle with `// lint: expect(module_cycle)`.
+- The crate root is the front door for other crates (private `mod`, `pub use` of what they need) and may use its children, but no child uses an item the root defines (`crate_root_use`): a shared type goes to the module that owns the concept, or to one of its own (`project::lsp_data`, `workspace::workspace_mode`).
+- Still at the root, though the rule reports them: types their children implement or hold in turn (`Editor`, `Project`, `Workspace`, `MultiBuffer`, `ProjectPanel`, `SumTree`), and the few functions that connect views (`git_ui::open_file_history`).
+- A private import names an item where it is defined; from outside a module, use that module's re-export (`direct_import`).
+- To break a circle, in order of preference: move the shared item down into a module both can use; move the function to the module that uses it; merge modules that always change together; use an event or callback when the lower module should not know who reacts. Types that are truly mutually recursive (`gpui`'s `App` and `Window`) keep the circle with `// lint: expect(module_cycle)`.
 - Visibility is as narrow as it can be: private, then `pub(super)`, `pub(crate)`, `pub`. A child already sees its ancestors' private items.
 - Split by feature (`git_panel/staging.rs`), not by kind (a crate-wide `types.rs` or `utils.rs`).
 - Split a crate, not a module, for faster builds or a boundary the compiler enforces.

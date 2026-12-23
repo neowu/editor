@@ -6,7 +6,7 @@ use gpui::SharedString;
 use text::ToPoint;
 use theme::SyntaxTheme;
 
-use crate::Language;
+use crate::definition::Language;
 
 /// An outline of all the symbols contained in a buffer.
 #[derive(Debug)]

@@ -1,11 +1,4 @@
 use std::any::Any;
-use std::borrow;
-
-use exception::Exception;
-use key_dispatch::DispatchNodeId;
-use key_dispatch::DispatchTree;
-use key_dispatch::Replay;
-use taffy::TaffyLayoutEngine;
 
 mod action;
 mod action_table;
@@ -44,37 +37,28 @@ mod window;
 
 pub use action::Action;
 pub use action::ActionData;
-pub(crate) use action::ActionRegistry;
 pub use action::NoAction;
-pub(crate) use action::Unbind;
-pub(crate) use action::is_no_action;
-pub(crate) use action::is_unbind;
 pub use action_table::ActionTable;
-pub(crate) use action_table::DispatchActionTable;
-pub(crate) use app::AnyDrag;
 pub use app::AnyEntity;
-pub(crate) use app::AnyTooltip;
 pub use app::AnyWeakEntity;
 pub use app::App;
-pub(crate) use app::AppCell;
+pub use app::AppContext;
 pub use app::Application;
 pub use app::AsyncApp;
 pub use app::AsyncWindowContext;
 pub use app::Context;
-pub(crate) use app::Effect;
 pub use app::Entity;
 pub use app::EntityId;
+pub use app::EventEmitter;
 pub use app::GpuiBorrow;
-pub(crate) use app::InputPreference;
-pub(crate) use app::Slot;
+pub use app::Reservation;
+pub use app::VisualContext;
 pub use app::WeakEntity;
-pub(crate) use arena::Arena;
 pub(crate) use arena::ArenaBox;
 pub use assets::RenderImage;
 pub use assets::RenderImageParams;
 pub use assets::hash;
 pub use color::Background;
-pub(crate) use color::BackgroundTag;
 pub use color::Hsla;
 pub use color::Rgba;
 pub use color::black;
@@ -162,25 +146,22 @@ pub use geometry::Edges;
 pub use geometry::EdgesRefinement;
 pub use geometry::GridLocation;
 pub(crate) use geometry::GridPlacement;
-pub(crate) use geometry::Half;
 pub use geometry::IsZero;
 pub use geometry::Length;
 pub use geometry::Pixels;
 pub use geometry::Point;
 pub use geometry::PointRefinement;
-pub(crate) use geometry::Radians;
 pub use geometry::Rems;
 pub use geometry::ScaledPixels;
 pub use geometry::Size;
 pub use geometry::SizeRefinement;
 pub use geometry::auto;
-pub(crate) use geometry::phi;
 pub use geometry::point;
 pub use geometry::px;
-pub(crate) use geometry::radians;
 pub use geometry::relative;
 pub use geometry::rems;
 pub use geometry::size;
+pub use global::BorrowAppContext;
 pub use global::Global;
 pub use global::ReadGlobal;
 pub use global::UpdateGlobal;
@@ -193,7 +174,6 @@ pub use interactive::ExternalPaths;
 pub use interactive::KeyDownEvent;
 pub use interactive::KeyEvent;
 pub use interactive::KeyUpEvent;
-pub(crate) use interactive::KeyboardButton;
 pub use interactive::KeyboardClickEvent;
 pub use interactive::ModifiersChangedEvent;
 pub use interactive::MouseButton;
@@ -218,7 +198,6 @@ pub use keymap::Keymap;
 pub use path_builder::PathBuilder;
 pub use path_builder::Transform;
 pub use platform::ActivationPolicy;
-pub(crate) use platform::AsKeystroke;
 pub use platform::AtlasBackend;
 pub use platform::AtlasKey;
 pub use platform::AtlasState;
@@ -266,7 +245,6 @@ pub use platform::WindowKind;
 pub use platform::WindowOptions;
 pub use platform::WindowParams;
 pub use platform::WindowVisibility;
-pub(crate) use platform::init_app_menus;
 pub use platform::refresh_interval_from_hz;
 pub use scene::BorderStyle;
 pub use scene::MonochromeSprite;
@@ -276,8 +254,6 @@ pub use scene::PrimitiveBatch;
 pub use scene::Quad;
 pub use scene::Scene;
 pub use scene::Shadow;
-pub(crate) use scene::SpriteAnimation;
-pub(crate) use scene::TransformationMatrix;
 pub use scene::Underline;
 pub use scroll_axis_lock::OngoingScroll;
 pub use shared_string::SharedString;
@@ -311,14 +287,11 @@ pub use style::Visibility;
 pub use style::WhiteSpace;
 pub use style::combine_highlights;
 pub use styled::Styled;
-pub(crate) use subscription::SingleSubscriberSet;
-pub(crate) use subscription::SubscriberSet;
 pub use subscription::Subscription;
 pub use svg_renderer::ParsedSvg;
 pub use svg_renderer::RenderSvgParams;
 pub use svg_renderer::SMOOTH_SVG_SCALE_FACTOR;
 pub use svg_renderer::SvgRenderer;
-pub(crate) use tab_stop::TabStopMap;
 pub use taffy::AvailableSpace;
 pub use taffy::LayoutId;
 pub use taffy::MeasureState;
@@ -340,7 +313,6 @@ pub use text_system::LineWrapper;
 pub use text_system::RECENT_LINES_CAPACITY;
 pub use text_system::RenderGlyphParams;
 pub use text_system::SUBPIXEL_VARIANTS_X;
-pub(crate) use text_system::SUBPIXEL_VARIANTS_Y;
 pub use text_system::ShapedGlyph;
 pub use text_system::ShapedLine;
 pub use text_system::ShapedRun;
@@ -349,7 +321,6 @@ pub use text_system::TextSystem;
 pub use text_system::TruncateFrom;
 pub use text_system::WindowTextSystem;
 pub use text_system::WrapBoundary;
-pub(crate) use text_system::WrappedLine;
 pub use text_system::WrappedLineLayout;
 pub use text_system::font;
 pub use text_system::font_name_with_fallbacks;
@@ -375,156 +346,19 @@ pub use window::DispatchPhase;
 pub use window::ElementId;
 pub use window::FocusHandle;
 pub use window::FocusId;
-pub(crate) use window::FocusMap;
 pub use window::FocusOutEvent;
 pub use window::Focusable;
 pub use window::Hitbox;
 pub use window::HitboxBehavior;
 pub use window::HitboxId;
 pub use window::ManagedView;
-pub(crate) use window::PaintIndex;
 pub use window::PaintQuad;
 pub use window::PaintRecording;
-pub(crate) use window::PrepaintStateIndex;
-pub(crate) use window::TooltipId;
 pub use window::WeakFocusHandle;
 pub use window::Window;
 pub use window::WindowControlArea;
 pub use window::WindowHandle;
 pub use window::WindowId;
-pub(crate) use window::WindowInvalidator;
 pub use window::fill;
 pub use window::outline;
 pub use window::quad;
-
-/// The context trait, allows the different contexts in GPUI to be used
-/// interchangeably for certain operations.
-pub trait AppContext {
-    /// Create a new entity in the app context.
-    #[expect(
-        clippy::wrong_self_convention,
-        clippy::new_ret_no_self,
-        reason = "`App::new` is an ubiquitous function for creating entities"
-    )]
-    fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T>;
-
-    /// Reserve a slot for a entity to be inserted later.
-    /// The returned [Reservation] allows you to obtain the [EntityId] for the future entity.
-    fn reserve_entity<T: 'static>(&mut self) -> Reservation<T>;
-
-    /// Insert an entity based on a [Reservation] from [`reserve_entity`](Self::reserve_entity).
-    fn insert_entity<T: 'static>(
-        &mut self,
-        reservation: Reservation<T>,
-        build_entity: impl FnOnce(&mut Context<T>) -> T,
-    ) -> Entity<T>;
-
-    /// Update a entity in the app context.
-    fn update_entity<T, R>(&mut self, handle: &Entity<T>, update: impl FnOnce(&mut T, &mut Context<T>) -> R) -> R
-    where
-        T: 'static;
-
-    /// Update a entity in the app context.
-    fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> GpuiBorrow<'a, T>
-    where
-        T: 'static;
-
-    /// Read a entity from the app context.
-    fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
-    where
-        T: 'static;
-
-    /// Update a window for the given handle.
-    fn update_window<T, F>(&mut self, window: AnyWindowHandle, f: F) -> Result<T, Exception>
-    where
-        F: FnOnce(AnyView, &mut Window, &mut App) -> T;
-
-    /// Run `f` against the most recently rendered window that referenced the entity, if still
-    /// available.
-    fn with_window<R>(&mut self, entity_id: EntityId, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R>;
-
-    /// Read a window off of the application context.
-    fn read_window<T, R>(
-        &self,
-        window: &WindowHandle<T>,
-        read: impl FnOnce(Entity<T>, &App) -> R,
-    ) -> Result<R, Exception>
-    where
-        T: 'static;
-
-    /// Spawn a future on a background thread.
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static;
-
-    /// Read a global from this app context.
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
-    where
-        G: Global;
-}
-
-/// Returned by [Context::reserve_entity] to later be passed to [Context::insert_entity].
-/// Allows you to obtain the [EntityId] for a entity before it is created.
-pub struct Reservation<T>(pub(crate) Slot<T>);
-
-impl<T: 'static> Reservation<T> {
-    /// Returns the [EntityId] that will be associated with the entity once it is inserted.
-    pub fn entity_id(&self) -> EntityId {
-        self.0.entity_id()
-    }
-}
-
-/// This trait is used for the different visual contexts in GPUI that
-/// require a window to be present.
-pub trait VisualContext: AppContext {
-    /// The result type for window operations.
-    type Result<T>;
-
-    /// Update a view with the given callback.
-    fn update_window_entity<T: 'static, R>(
-        &mut self,
-        entity: &Entity<T>,
-        update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
-    ) -> Self::Result<R>;
-
-    /// Create a new entity, with access to `Window`.
-    fn new_window_entity<T: 'static>(
-        &mut self,
-        build_entity: impl FnOnce(&mut Window, &mut Context<T>) -> T,
-    ) -> Self::Result<Entity<T>>;
-}
-
-/// A trait for tying together the types of a GPUI entity and the events it can
-/// emit.
-pub trait EventEmitter<E: Any>: 'static {}
-
-/// A helper trait for auto-implementing certain methods on contexts that
-/// can be used interchangeably.
-pub trait BorrowAppContext {
-    /// Set a global value on the context.
-    fn set_global<T: Global>(&mut self, global: T);
-    /// Updates the global state of the given type.
-    fn update_global<G, R>(&mut self, f: impl FnOnce(&mut G, &mut Self) -> R) -> R
-    where
-        G: Global;
-}
-
-impl<C> BorrowAppContext for C
-where
-    C: borrow::BorrowMut<App>,
-{
-    fn set_global<G: Global>(&mut self, global: G) {
-        self.borrow_mut().set_global(global);
-    }
-
-    #[track_caller]
-    fn update_global<G, R>(&mut self, f: impl FnOnce(&mut G, &mut Self) -> R) -> R
-    where
-        G: Global,
-    {
-        let mut global = self.borrow_mut().lease_global::<G>();
-        let result = f(&mut global, self);
-        self.borrow_mut().end_global_lease(global);
-        result
-    }
-}

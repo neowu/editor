@@ -114,7 +114,6 @@ use super::GitPanelViewMode;
 use super::GitTreeDirEntry;
 use super::GitTreeStatusEntry;
 use super::MAX_PANEL_EDITOR_LINES;
-use super::RemoteOperationKind;
 use super::SelectionTargetKind;
 use super::git_commit_editor_style;
 use super::git_commit_font_size;
@@ -127,8 +126,9 @@ use crate::file_list::INDENT_GUIDE_LEFT_OFFSET;
 use crate::file_list::LIST_ITEM_HEIGHT;
 use crate::file_list::TREE_INDENT;
 use crate::git_panel_view_options::GitPanelViewOptions;
-use crate::git_status_icon;
-use crate::render_remote_button;
+use crate::remote_button::RemoteOperationKind;
+use crate::remote_button::render_remote_button;
+use crate::status_icon::git_status_icon;
 
 /// Label of the context-menu entry that reverts the selection. Untracked
 /// entries are deleted (moved to the system trash), matching the project panel.
@@ -394,7 +394,8 @@ impl GitPanel {
 
         PopoverMenu::new(id.into())
             .trigger(
-                crate::render_split_button_chevron_trigger("commit-split-button-right", menu_open).disabled(disabled),
+                crate::remote_button::render_split_button_chevron_trigger("commit-split-button-right", menu_open)
+                    .disabled(disabled),
             )
             .with_handle(self.commit_menu_handle.clone())
             .menu({
@@ -456,7 +457,10 @@ impl GitPanel {
         let menu_open = self.changes_actions_menu_handle.is_deployed();
 
         PopoverMenu::new(id.into())
-            .trigger(crate::render_split_button_chevron_trigger("changes-actions-split-button-right", menu_open))
+            .trigger(crate::remote_button::render_split_button_chevron_trigger(
+                "changes-actions-split-button-right",
+                menu_open,
+            ))
             .with_handle(self.changes_actions_menu_handle.clone())
             .menu(move |window, cx| {
                 Some(git_panel_context_menu(

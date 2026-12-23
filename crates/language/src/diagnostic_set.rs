@@ -13,10 +13,10 @@ use text::Anchor;
 use text::FromAnchor;
 use text::ToOffset;
 
-use crate::Diagnostic;
-use crate::RelatedInformation;
-use crate::RelatedLocation;
-use crate::range_to_lsp;
+use crate::diagnostic::Diagnostic;
+use crate::diagnostic::RelatedInformation;
+use crate::diagnostic::RelatedLocation;
+use crate::lsp_range::range_to_lsp;
 
 /// One language server's diagnostics for a buffer, in a [`SumTree`] for cheap clones and fast
 /// range queries.

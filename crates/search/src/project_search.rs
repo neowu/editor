@@ -135,19 +135,15 @@ use workspace::searchable::SearchToken;
 use workspace::searchable::SearchableItem as _;
 use workspace::searchable::SearchableItemHandle;
 
-use crate::BufferSearchBar;
-use crate::EXCLUDE_PLACEHOLDER;
-use crate::INCLUDE_PLACEHOLDER;
-use crate::REPLACE_PLACEHOLDER;
-use crate::SearchOption;
-use crate::SearchOptions;
-use crate::SearchSource;
-use crate::highlight_query_as_regex;
+use crate::buffer_search::BufferSearchBar;
 use crate::search_bar::ActionButtonState;
 use crate::search_bar::HistoryNavigationDirection;
+use crate::search_bar::highlight_query_as_regex;
 use crate::search_bar::render_local_action_button;
 use crate::search_bar::render_text_input;
 use crate::search_bar::should_navigate_history;
+use crate::search_options::SearchOption;
+use crate::search_options::SearchOptions;
 
 pub(crate) mod text_finder;
 
@@ -2389,7 +2385,7 @@ impl ProjectSearchBar {
         });
     }
 
-    pub(crate) fn toggle_search_option(&self, option: SearchOptions, window: &Window, cx: &Context<Self>) -> bool {
+    fn toggle_search_option(&self, option: SearchOptions, window: &Window, cx: &Context<Self>) -> bool {
         if self.active_project_search.is_none() {
             return false;
         }
@@ -2700,6 +2696,17 @@ impl Render for ProjectSearchBar {
 
         let query_focus = search.query_editor.focus_handle(cx);
 
+        let option_button = |option: SearchOption| {
+            option.as_button(
+                search.search_options,
+                2,
+                &focus_handle,
+                cx.listener(move |this, _, window, cx| {
+                    this.toggle_search_option(option.as_options(), window, cx);
+                }),
+            )
+        };
+
         // One pill holds the query, its options, the match count and the navigation.
         let query_column = input_base_styles(InputPanel::Query)
             .action_table(&cx.entity(), &PROJECT_SEARCH_BAR_QUERY_ACTIONS)
@@ -2709,13 +2716,9 @@ impl Render for ProjectSearchBar {
                 theme::theme().colors().toolbar_background,
                 cx,
             )))
-            .child(SearchOption::CaseSensitive.as_button(
-                search.search_options,
-                SearchSource::Project(cx),
-                &focus_handle,
-            ))
-            .child(SearchOption::WholeWord.as_button(search.search_options, SearchSource::Project(cx), &focus_handle))
-            .child(SearchOption::Regex.as_button(search.search_options, SearchSource::Project(cx), &focus_handle))
+            .child(option_button(SearchOption::CaseSensitive))
+            .child(option_button(SearchOption::WholeWord))
+            .child(option_button(SearchOption::Regex))
             .when_some(match_text, |this, match_text| {
                 this.child(
                     div()
@@ -2862,11 +2865,7 @@ impl Render for ProjectSearchBar {
                             this.toggle_opened_only(window, cx);
                         })),
                 )
-                .child(SearchOption::IncludeIgnored.as_button(
-                    search.search_options,
-                    SearchSource::Project(cx),
-                    &focus_handle,
-                ));
+                .child(option_button(SearchOption::IncludeIgnored));
 
             h_flex()
                 .w_full()
@@ -3016,6 +3015,12 @@ fn is_buffer_stale(workspace: Option<&Entity<Workspace>>, buffer: &Entity<Buffer
 fn input_base_styles(border_color: Hsla, map: impl FnOnce(gpui::Div) -> gpui::Div) -> gpui::Div {
     h_flex().map(map).min_w_32().h_8().pl_3().pr_1p5().gap_0p5().border_1().border_color(border_color).rounded_full()
 }
+
+const REPLACE_PLACEHOLDER: &str = "Replace in project…";
+
+const INCLUDE_PLACEHOLDER: &str = "Include: e.g. src/**/*.rs";
+
+const EXCLUDE_PLACEHOLDER: &str = "Exclude: e.g. vendor/*, *.lock";
 
 #[cfg(test)]
 mod tests {

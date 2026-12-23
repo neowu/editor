@@ -1,12 +1,14 @@
 //! Inlays: non-buffer text attached to an [`Anchor`] (LSP hints, document colors), applied to the
 //! display map through [`InlaySplice`].
 
+use std::time::Duration;
+
 use gpui::Context;
 use gpui::HighlightStyle;
 use project::InlayId;
 
 use crate::Editor;
-use crate::HighlightKey;
+use crate::display_map::HighlightKey;
 use crate::display_map::Inlay;
 use crate::display_map::InlayHighlight;
 
@@ -54,4 +56,8 @@ impl Editor {
         self.display_map.update(cx, |map, _| map.highlight_inlays(key, highlights, style));
         cx.notify();
     }
+}
+
+const fn debounce_value(debounce_ms: u64) -> Option<Duration> {
+    if debounce_ms > 0 { Some(Duration::from_millis(debounce_ms)) } else { None }
 }

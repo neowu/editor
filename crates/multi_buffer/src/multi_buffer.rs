@@ -24,9 +24,7 @@ use std::sync::Arc;
 use anchor::AnchorSeekTarget;
 use anchor::ExcerptAnchor;
 use buffer_diff::BufferDiff;
-use buffer_diff::BufferDiffEvent;
 use buffer_diff::BufferDiffSnapshot;
-use buffer_diff::DiffChanged;
 use buffer_diff::DiffHunkSecondaryStatus;
 use buffer_diff::DiffHunkStatus;
 use buffer_diff::DiffHunkStatusKind;
@@ -44,7 +42,6 @@ use language::Capability;
 use language::CharKind;
 use language::CharScopeContext;
 use language::File;
-use language::IndentGuideSettings;
 use language::LanguageAwareStyling;
 use language::language_settings::AllLanguageSettings;
 use language::language_settings::LanguageSettings;
@@ -62,6 +59,8 @@ use sum_tree::Dimension;
 use sum_tree::Dimensions;
 use sum_tree::SumTree;
 use sum_tree::TreeMap;
+use sync::DiffState;
+use sync::DiffStateSnapshot;
 use text::BufferId;
 use text::Edit;
 use text::OffsetRangeExt as _;
@@ -91,6 +90,10 @@ mod transaction;
 
 pub use anchor::Anchor;
 pub use anchor::AnchorRangeExt;
+pub use iterators::ExpandInfo;
+pub use iterators::RowInfo;
+pub use path_excerpts::build_excerpt_ranges;
+pub use syntax::IndentGuide;
 
 pub use self::dimension::BufferOffset;
 pub use self::dimension::MBTextSummary;
@@ -192,85 +195,6 @@ struct BufferState {
     _subscriptions: [gpui::Subscription; 2],
 }
 
-struct DiffState {
-    diff: Entity<BufferDiff>,
-    main_buffer: Option<Entity<Buffer>>,
-    _subscription: gpui::Subscription,
-}
-
-impl DiffState {
-    fn snapshot(&self, buffer_id: BufferId, cx: &App) -> DiffStateSnapshot {
-        DiffStateSnapshot {
-            buffer_id,
-            diff: self.diff.read(cx).snapshot(cx),
-            main_buffer: self.main_buffer.as_ref().map(|b| b.read(cx).snapshot()),
-        }
-    }
-
-    fn new(diff: Entity<BufferDiff>, cx: &mut Context<MultiBuffer>) -> Self {
-        DiffState {
-            _subscription: cx.subscribe(&diff, |this, diff, event, cx| match event {
-                BufferDiffEvent::DiffChanged(DiffChanged {
-                    changed_range,
-                    base_text_changed_range: _,
-                    extended_range,
-                    base_text_changed: _,
-                }) => {
-                    let use_extended = this.snapshot.borrow().use_extended_diff_range;
-                    let range = if use_extended { extended_range.clone() } else { changed_range.clone() };
-                    this.buffer_diff_changed(diff, range, cx);
-                    cx.emit(Event::BufferDiffChanged);
-                }
-                BufferDiffEvent::BaseTextChanged => {}
-            }),
-            diff,
-            main_buffer: None,
-        }
-    }
-
-    fn new_inverted(diff: Entity<BufferDiff>, main_buffer: Entity<Buffer>, cx: &mut Context<MultiBuffer>) -> Self {
-        let weak_main_buffer = main_buffer.downgrade();
-        DiffState {
-            _subscription: cx.subscribe(&diff, {
-                move |this, diff, event, cx| {
-                    let Some(main_buffer) = weak_main_buffer.upgrade() else {
-                        return;
-                    };
-                    match event {
-                        BufferDiffEvent::DiffChanged(DiffChanged {
-                            changed_range: _,
-                            base_text_changed_range,
-                            extended_range: _,
-                            base_text_changed: _,
-                        }) => {
-                            this.inverted_buffer_diff_changed(diff, main_buffer, base_text_changed_range.clone(), cx);
-                            cx.emit(Event::BufferDiffChanged);
-                        }
-                        BufferDiffEvent::BaseTextChanged => {}
-                    }
-                }
-            }),
-            diff,
-            main_buffer: Some(main_buffer),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct DiffStateSnapshot {
-    buffer_id: BufferId,
-    diff: BufferDiffSnapshot,
-    main_buffer: Option<BufferSnapshot>,
-}
-
-impl ops::Deref for DiffStateSnapshot {
-    type Target = BufferDiffSnapshot;
-
-    fn deref(&self) -> &Self::Target {
-        &self.diff
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 struct DiffStateSummary {
     max_buffer_id: Option<BufferId>,
@@ -290,23 +214,6 @@ impl sum_tree::ContextLessSummary for DiffStateSummary {
     }
 }
 
-impl sum_tree::Item for DiffStateSnapshot {
-    type Summary = DiffStateSummary;
-
-    fn summary(&self, _cx: ()) -> DiffStateSummary {
-        let (added_rows, removed_rows) = self.diff.changed_row_counts();
-        DiffStateSummary { max_buffer_id: Some(self.buffer_id), added_rows, removed_rows }
-    }
-}
-
-impl sum_tree::KeyedItem for DiffStateSnapshot {
-    type Key = Option<BufferId>;
-
-    fn key(&self) -> Option<BufferId> {
-        Some(self.buffer_id)
-    }
-}
-
 impl Dimension<'_, DiffStateSummary> for Option<BufferId> {
     fn zero(_cx: ()) -> Self {
         None
@@ -321,18 +228,6 @@ fn find_diff_state(diffs: &SumTree<DiffStateSnapshot>, buffer_id: BufferId) -> O
     let key = Some(buffer_id);
     let (.., item) = diffs.find::<Option<BufferId>, _>((), &key, Bias::Left);
     item.filter(|entry| entry.buffer_id == buffer_id)
-}
-
-fn remove_diff_state(diffs: &mut SumTree<DiffStateSnapshot>, buffer_id: BufferId) {
-    let key = Some(buffer_id);
-    let mut cursor = diffs.cursor::<Option<BufferId>>(());
-    let mut new_tree = cursor.slice(&key, Bias::Left);
-    if key == cursor.end() {
-        cursor.next();
-    }
-    new_tree.append(cursor.suffix(), ());
-    drop(cursor);
-    *diffs = new_tree;
 }
 
 #[derive(Clone)]
@@ -546,22 +441,6 @@ pub struct ExcerptBoundary {
     pub row: MultiBufferRow,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ExpandInfo {
-    pub direction: ExpandExcerptDirection,
-    pub start_anchor: Anchor,
-}
-
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct RowInfo {
-    pub buffer_id: Option<BufferId>,
-    pub buffer_row: Option<u32>,
-    pub multibuffer_row: Option<MultiBufferRow>,
-    pub diff_status: Option<DiffHunkStatus>,
-    pub expand_info: Option<ExpandInfo>,
-    pub wrapped_buffer_row: Option<u32>,
-}
-
 /// A slice into a [`Buffer`] that is being edited in a [`MultiBuffer`].
 #[derive(Clone, Debug)]
 pub(crate) struct Excerpt {
@@ -655,22 +534,6 @@ pub enum ExpandExcerptDirection {
     Up,
     Down,
     UpAndDown,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IndentGuide {
-    pub buffer_id: BufferId,
-    pub start_row: MultiBufferRow,
-    pub end_row: MultiBufferRow,
-    pub depth: u32,
-    pub tab_size: u32,
-    pub settings: IndentGuideSettings,
-}
-
-impl IndentGuide {
-    pub const fn indent_level(&self) -> u32 {
-        self.depth * self.tab_size
-    }
 }
 
 impl MultiBuffer {
@@ -1569,23 +1432,6 @@ impl MultiBuffer {
         cx.emit(Event::DiffHunksToggled);
         cx.emit(Event::Edited { edited_buffer: None });
     }
-}
-
-pub fn build_excerpt_ranges(
-    ranges: impl IntoIterator<Item = Range<Point>>,
-    context_line_count: u32,
-    buffer_snapshot: &BufferSnapshot,
-) -> Vec<ExcerptRange<Point>> {
-    ranges
-        .into_iter()
-        .map(|range| {
-            let start_row = range.start.row.saturating_sub(context_line_count);
-            let start = Point::new(start_row, 0);
-            let end_row = (range.end.row + context_line_count).min(buffer_snapshot.max_point().row);
-            let end = Point::new(end_row, buffer_snapshot.line_len(end_row));
-            ExcerptRange { context: start..end, primary: range }
-        })
-        .collect()
 }
 
 impl EventEmitter<Event> for MultiBuffer {}

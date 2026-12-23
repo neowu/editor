@@ -3,12 +3,12 @@
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::Axis;
-use crate::IsZero as _;
-use crate::Pixels;
-use crate::Point;
-use crate::TouchPhase;
-use crate::px;
+use crate::geometry::Axis;
+use crate::geometry::IsZero as _;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::px;
+use crate::interactive::TouchPhase;
 
 const SCROLL_EVENT_SEPARATION: Duration = Duration::from_millis(28);
 

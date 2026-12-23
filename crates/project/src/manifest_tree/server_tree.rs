@@ -21,7 +21,7 @@ use path::rel_path::RelPath;
 
 use super::ManifestTree;
 use crate::LanguageServerId;
-use crate::ProjectPath;
+use crate::project_path::ProjectPath;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ServersForWorktree {

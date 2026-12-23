@@ -100,7 +100,7 @@ use ui::v_flex;
 use crate::file_list::INDENT_GUIDE_LEFT_OFFSET;
 use crate::file_list::LIST_ITEM_HEIGHT;
 use crate::file_list::TREE_INDENT;
-use crate::git_status_icon;
+use crate::status_icon::git_status_icon;
 
 /// Shared with the commit diff's buffer header menu.
 pub(crate) const REVEAL_FILE_IN_PROJECT: &str = "Reveal File in Project";

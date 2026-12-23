@@ -89,6 +89,7 @@ use worktree::ProjectEntryId;
 
 use crate::file_list::GitStatusEntry;
 use crate::git_panel_view_options::GitPanelViewOptions;
+use crate::remote_button::RemoteOperationKind;
 use crate::solo_diff_view::SoloDiffView;
 
 mod commit;
@@ -102,16 +103,6 @@ mod stash;
 const GIT_PANEL_KEY: &str = "GitPanel";
 const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const DEFAULT_WIDTH: Pixels = px(360.0);
-
-// We only allow a single remote operation at a time to avoid concurrent
-// credential prompts and competing ref/working-tree updates.
-#[derive(Clone, Copy)]
-pub(crate) enum RemoteOperationKind {
-    Fetch,
-    Pull,
-    Rebase,
-    Push,
-}
 
 /// A remote operation started or ended (`pending_remote_operation` changed).
 pub(crate) struct RemoteOperationChanged;

@@ -2,13 +2,13 @@ use std::any::Any;
 use std::any::TypeId;
 use std::ops::Range;
 
-use crate::Action;
-use crate::AnyEntity;
-use crate::App;
-use crate::Context;
-use crate::Entity;
+use crate::action::Action;
+use crate::app::AnyEntity;
+use crate::app::App;
+use crate::app::Context;
+use crate::app::Entity;
 // lint: expect(module_cycle)
-use crate::Window;
+use crate::window::Window;
 
 // lint: expect(module_cycle)
 type Handler<V> = Box<dyn Fn(&mut V, &dyn Any, &mut Window, &mut Context<V>) + Send + Sync>;

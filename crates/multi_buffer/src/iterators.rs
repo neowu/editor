@@ -3,6 +3,7 @@ use std::io;
 use std::ops::Range;
 use std::str;
 
+use buffer_diff::DiffHunkStatus;
 use language::BufferChunks;
 use language::Chunk;
 use language::LanguageAwareStyling;
@@ -13,19 +14,17 @@ use sum_tree::Dimensions;
 use text::BufferId;
 use text::ToPoint as _;
 
-use super::Anchor;
-use super::BufferOffset;
 use super::DiffTransform;
 use super::Excerpt;
-use super::ExcerptAnchor;
 use super::ExpandExcerptDirection;
-use super::ExpandInfo;
-use super::MultiBufferOffset;
-use super::MultiBufferRow;
 use super::MultiBufferSnapshot;
-use super::RowInfo;
+use super::anchor::Anchor;
+use super::anchor::ExcerptAnchor;
 use super::cursor::MultiBufferCursor;
+use super::dimension::BufferOffset;
 use super::dimension::ExcerptOffset;
+use super::dimension::MultiBufferOffset;
+use super::dimension::MultiBufferRow;
 use super::find_diff_state;
 
 #[derive(Clone)]
@@ -454,4 +453,20 @@ impl<'a> Iterator for ExcerptChunks<'a> {
 
         None
     }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ExpandInfo {
+    pub direction: ExpandExcerptDirection,
+    pub start_anchor: Anchor,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowInfo {
+    pub buffer_id: Option<BufferId>,
+    pub buffer_row: Option<u32>,
+    pub multibuffer_row: Option<MultiBufferRow>,
+    pub diff_status: Option<DiffHunkStatus>,
+    pub expand_info: Option<ExpandInfo>,
+    pub wrapped_buffer_row: Option<u32>,
 }

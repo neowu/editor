@@ -7,16 +7,16 @@ use exception::Exception;
 use image::RgbaImage;
 use rustc_hash::FxHashMap;
 
-use crate::App;
-use crate::Bounds;
-use crate::FocusHandle;
-use crate::FocusId;
-use crate::GlobalElementId;
-use crate::Pixels;
-use crate::Point;
-use crate::SharedString;
-use crate::Window;
-use crate::px;
+use crate::app::App;
+use crate::element::GlobalElementId;
+use crate::geometry::Bounds;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::px;
+use crate::shared_string::SharedString;
+use crate::window::FocusHandle;
+use crate::window::FocusId;
+use crate::window::Window;
 
 const MIN_READABLE_TEXT_HEIGHT: Pixels = px(6.);
 

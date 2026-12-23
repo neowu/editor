@@ -1,15 +1,13 @@
 //! Languages and their registry; syntax comes from the in-tree lexer. A file is not assigned a
 //! single language: one file can mix several (e.g. HTML), and the API reflects that.
+
 use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::hash::Hash;
-use std::hash::Hasher;
-use std::mem;
 use std::ops::Range;
 use std::str;
 use std::sync::Arc;
-use std::sync::LazyLock;
 
 use async_trait::async_trait;
 use exception::Exception;
@@ -17,26 +15,20 @@ use exception::exception;
 use gpui::App;
 use gpui::AsyncApp;
 use gpui::Entity;
-use gpui::SharedString;
-use highlight_map::HighlightMap;
-use language_config::Override;
-use language_name::LanguageId;
 use lsp::LanguageServerBinary;
 use lsp::LanguageServerId;
 use lsp::LanguageServerName;
 use lsp_types::CodeActionKind;
 use lsp_types::InitializeParams;
 use lsp_types::Uri;
-use rope::PointUtf16;
-use rope::Unclipped;
 use rustc_hash::FxHashMap;
-use rustc_hash::FxHashSet;
 use serde_json::Value;
 use text::Anchor;
 
 mod buffer;
 mod char_classifier;
 mod code_label;
+mod definition;
 mod diagnostic;
 mod diagnostic_set;
 mod file;
@@ -48,6 +40,7 @@ pub mod language_settings;
 mod lexer_tokens;
 mod library;
 mod lsp_adapter_delegate;
+mod lsp_range;
 mod manifest;
 mod outline;
 mod server_status;
@@ -80,6 +73,9 @@ pub use char_classifier::CharScopeContext;
 pub use code_label::CodeLabel;
 pub use code_label::Symbol;
 pub use code_label::SymbolKind;
+pub use definition::Language;
+pub use definition::LanguageScope;
+pub use definition::PLAIN_TEXT;
 pub use diagnostic::Diagnostic;
 pub use diagnostic::DiagnosticMessage;
 pub use diagnostic::DiagnosticSourceKind;
@@ -91,11 +87,10 @@ pub use file::DiskState;
 pub use file::File;
 pub use file::LocalFile;
 pub use highlight_map::HighlightId;
+pub use highlight_map::highlight_id_for_name;
 pub use language_config::BlockCommentConfig;
 pub use language_config::BracketPair;
-pub(crate) use language_config::BracketPairConfig;
 pub use language_config::LanguageConfig;
-pub(crate) use language_config::LanguageConfigOverride;
 pub use language_config::LanguageMatcher;
 pub use language_config::OrderedListConfig;
 pub use language_config::TaskListConfig;
@@ -105,6 +100,10 @@ pub use language_registry::LanguageRegistry;
 pub use library::LibraryProvider;
 pub use library::LibraryRoot;
 pub use lsp_adapter_delegate::LspAdapterDelegate;
+pub use lsp_range::point_from_lsp;
+pub use lsp_range::point_to_lsp;
+pub use lsp_range::range_from_lsp;
+pub use lsp_range::range_to_lsp;
 pub use manifest::ManifestDelegate;
 pub use manifest::ManifestName;
 pub use manifest::ManifestProvider;
@@ -127,33 +126,6 @@ pub use worktree_id::WorktreeId;
 
 pub use crate::diagnostic_set::DiagnosticSet;
 pub use crate::language_settings::IndentGuideSettings;
-
-/// A shared grammar for plain text, exposed for reuse by downstream crates.
-pub static PLAIN_TEXT: LazyLock<Arc<Language>> = LazyLock::new(|| {
-    Arc::new(Language::new(LanguageConfig {
-        name: "Plain Text".into(),
-        autoclose_before: ")]}".into(),
-        matcher: (LanguageMatcher { path_suffixes: vec![SharedString::new_static("txt")], first_line_pattern: None })
-            .into(),
-        brackets: BracketPairConfig {
-            pairs: vec![
-                BracketPair { start: "(".to_owned(), end: ")".to_owned(), close: true, surround: true, newline: false },
-                BracketPair { start: "[".to_owned(), end: "]".to_owned(), close: true, surround: true, newline: false },
-                BracketPair { start: "{".to_owned(), end: "}".to_owned(), close: true, surround: true, newline: false },
-                BracketPair {
-                    start: "\"".to_owned(),
-                    end: "\"".to_owned(),
-                    close: true,
-                    surround: true,
-                    newline: false,
-                },
-                BracketPair { start: "'".to_owned(), end: "'".to_owned(), close: true, surround: true, newline: false },
-            ],
-            disabled_scopes_by_bracket_ix: Vec::default(),
-        },
-        ..Default::default()
-    }))
-});
 
 #[expect(clippy::match_same_arms, reason = "lookup table, unknown kinds map to Null")]
 pub const fn lsp_to_symbol_kind(kind: lsp_types::SymbolKind) -> SymbolKind {
@@ -478,229 +450,6 @@ pub trait LspAdapter: 'static + Send + Sync {
     fn process_prompt_response(&self, _context: &PromptResponseContext, _cx: &mut AsyncApp) {}
 }
 
-/// Some languages (e.g. HTML) interleave others, so one buffer can contain nested scopes.
-#[derive(Clone, Debug)]
-pub struct LanguageScope {
-    language: Arc<Language>,
-    /// The scope the location is in that the language can configure: `string`, `comment` or `element`.
-    override_name: Option<&'static str>,
-}
-
-pub struct Language {
-    pub(crate) id: LanguageId,
-    pub(crate) config: LanguageConfig,
-    pub(crate) context_provider: Option<Arc<dyn ContextProvider>>,
-    pub(crate) manifest_name: Option<ManifestName>,
-}
-
-impl Language {
-    /// Each bracket's `not_in` scopes become the list of brackets its scope's override disables.
-    fn new(mut config: LanguageConfig) -> Self {
-        let disabled_scopes = mem::take(&mut config.brackets.disabled_scopes_by_bracket_ix);
-        for (ix, scopes) in disabled_scopes.into_iter().enumerate() {
-            for scope in scopes {
-                config.overrides.entry(scope).or_default().disabled_bracket_ixs.push(ix as u16);
-            }
-        }
-        Self { id: LanguageId::new(), config, context_provider: None, manifest_name: None }
-    }
-
-    fn with_context_provider(mut self, provider: Option<Arc<dyn ContextProvider>>) -> Self {
-        self.context_provider = provider;
-        self
-    }
-
-    pub(crate) fn with_manifest(mut self, name: Option<ManifestName>) -> Self {
-        self.manifest_name = name;
-        self
-    }
-
-    pub fn name(&self) -> LanguageName {
-        self.config.name.clone()
-    }
-    pub const fn manifest(&self) -> Option<&ManifestName> {
-        self.manifest_name.as_ref()
-    }
-
-    pub fn context_provider(&self) -> Option<Arc<dyn ContextProvider>> {
-        self.context_provider.clone()
-    }
-
-    /// Whether a lexer grammar reads this language.
-    pub fn has_grammar(&self) -> bool {
-        lexer::grammar(self.config.name.as_ref()).is_some()
-    }
-
-    /// The highlights of `text` as this language's lexer grammar reads it on
-    /// its own, within `range` and relative to its start.
-    pub fn highlight_text(
-        &self,
-        text: &str,
-        range: Range<usize>,
-    ) -> impl Iterator<Item = (Range<usize>, HighlightId)> + use<> {
-        let grammar = lexer::grammar(self.config.name.as_ref());
-        grammar.map_or_default(|grammar| lexer_tokens::highlight_text(grammar, text, range)).into_iter()
-    }
-
-    pub fn path_suffixes(&self) -> &[SharedString] {
-        &self.config.matcher.path_suffixes
-    }
-
-    pub fn default_scope(self: &Arc<Self>) -> LanguageScope {
-        LanguageScope { language: Arc::clone(self), override_name: None }
-    }
-
-    /// The first applying token's scope: a comment or markup text applies at its ends too, a
-    /// string only strictly inside.
-    fn class_scope(self: &Arc<Self>, classes: impl IntoIterator<Item = (lexer::Class, bool)>) -> LanguageScope {
-        let override_name = classes.into_iter().find_map(|(class, inside)| match class {
-            lexer::Class::Code => None,
-            lexer::Class::String => inside.then_some("string"),
-            lexer::Class::Comment => Some("comment"),
-            lexer::Class::Text => self.config.overrides.contains_key("element").then_some("element"),
-        });
-        LanguageScope { language: Arc::clone(self), override_name }
-    }
-
-    pub fn snippet_scope_id(&self) -> String {
-        self.config.name.snippet_scope_id()
-    }
-
-    pub const fn config(&self) -> &LanguageConfig {
-        &self.config
-    }
-}
-
-/// The highlight the theme gives a capture name.
-pub fn highlight_id_for_name(name: &str) -> Option<HighlightId> {
-    theme::theme().syntax().highlight_id(name).map(HighlightId::new)
-}
-
-/// Maps captures to the theme's highlight ids, which are the same in both appearances.
-fn build_highlight_map(capture_names: &[&str]) -> HighlightMap {
-    let theme = theme::theme().syntax();
-    HighlightMap::from_ids(
-        capture_names.iter().map(|capture_name| theme.highlight_id(capture_name).map(HighlightId::new)),
-    )
-}
-
-impl LanguageScope {
-    pub fn path_suffixes(&self) -> &[SharedString] {
-        self.language.path_suffixes()
-    }
-
-    /// Returns line prefix that is inserted in e.g. line continuations or
-    /// in `toggle comments` action.
-    pub fn line_comment_prefixes(&self) -> &[Arc<str>] {
-        Override::as_option(self.config_override().map(|o| &o.line_comments), Some(&self.language.config.line_comments))
-            .map_or([].as_slice(), |e| e.as_slice())
-    }
-
-    /// Config for block comments for this language.
-    pub fn block_comment(&self) -> Option<&BlockCommentConfig> {
-        Override::as_option(
-            self.config_override().map(|o| &o.block_comment),
-            self.language.config.block_comment.as_ref(),
-        )
-    }
-
-    /// Config for documentation-style block comments for this language.
-    pub fn documentation_comment(&self) -> Option<&BlockCommentConfig> {
-        self.language.config.documentation_comment.as_ref()
-    }
-
-    /// Returns list markers that are inserted unchanged on newline (e.g., `- `, `* `, `+ `).
-    pub fn unordered_list(&self) -> &[Arc<str>] {
-        &self.language.config.unordered_list
-    }
-
-    /// Returns configuration for ordered lists with auto-incrementing numbers (e.g., `1. ` becomes `2. `).
-    pub fn ordered_list(&self) -> &[OrderedListConfig] {
-        &self.language.config.ordered_list
-    }
-
-    /// Returns configuration for task list continuation, if any (e.g., `- [x] ` continues as `- [ ] `).
-    pub fn task_list(&self) -> Option<&TaskListConfig> {
-        self.language.config.task_list.as_ref()
-    }
-
-    /// Extra word characters beyond alphanumerics and '_', for word motions and whole-word search.
-    fn word_characters(&self) -> Option<&FxHashSet<char>> {
-        Override::as_option(
-            self.config_override().map(|o| &o.word_characters),
-            Some(&self.language.config.word_characters),
-        )
-    }
-
-    /// Returns a list of language-specific characters that are considered part of
-    /// a completion query.
-    fn completion_query_characters(&self) -> Option<&FxHashSet<char>> {
-        Override::as_option(
-            self.config_override().map(|o| &o.completion_query_characters),
-            Some(&self.language.config.completion_query_characters),
-        )
-    }
-
-    /// Returns a list of language-specific characters that are considered part of
-    /// identifiers during linked editing operations.
-    fn linked_edit_characters(&self) -> Option<&FxHashSet<char>> {
-        Override::as_option(
-            self.config_override().map(|o| &o.linked_edit_characters),
-            Some(&self.language.config.linked_edit_characters),
-        )
-    }
-
-    /// E.g. in a string or when renaming a function, insert just the name, not its signature.
-    pub fn prefers_label_for_snippet_in_completion(&self) -> bool {
-        self.config_override().and_then(|o| o.prefer_label_for_snippet).unwrap_or(false)
-    }
-
-    /// Returns a list of bracket pairs for a given language with an additional
-    /// piece of information about whether the particular bracket pair is currently active for a given language.
-    pub fn brackets(&self) -> impl Iterator<Item = (&BracketPair, bool)> {
-        let mut disabled_ids = self.config_override().map_or(&[] as &[u16], |o| o.disabled_bracket_ixs.as_slice());
-        self.language.config.brackets.pairs.iter().enumerate().map(move |(ix, bracket)| {
-            let is_enabled = disabled_ids.first().is_none_or(|next_disabled_ix| ix != *next_disabled_ix as usize);
-            if !is_enabled {
-                disabled_ids = &disabled_ids[1..];
-            }
-            (bracket, is_enabled)
-        })
-    }
-
-    pub fn should_autoclose_before(&self, c: char) -> bool {
-        c.is_whitespace() || self.language.config.autoclose_before.contains(c)
-    }
-
-    pub const fn override_name(&self) -> Option<&str> {
-        self.override_name
-    }
-
-    fn config_override(&self) -> Option<&LanguageConfigOverride> {
-        self.language.config.overrides.get(self.override_name?)
-    }
-}
-
-impl Hash for Language {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id.hash(state);
-    }
-}
-
-impl PartialEq for Language {
-    fn eq(&self, other: &Self) -> bool {
-        self.id.eq(&other.id)
-    }
-}
-
-impl Eq for Language {}
-
-impl Debug for Language {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Language").field("name", &self.config.name).finish()
-    }
-}
-
 pub trait CodeLabelExt {
     fn fallback_for_completion(item: &lsp_types::CompletionItem, language: Option<&Language>) -> CodeLabel;
 }
@@ -750,46 +499,8 @@ impl CodeLabelExt for CodeLabel {
     }
 }
 
-pub const fn point_to_lsp(point: PointUtf16) -> lsp_types::Position {
-    lsp_types::Position::new(point.row, point.column)
-}
-
-pub const fn point_from_lsp(point: lsp_types::Position) -> Unclipped<PointUtf16> {
-    Unclipped(PointUtf16::new(point.line, point.character))
-}
-
-pub fn range_to_lsp(range: Range<PointUtf16>) -> Result<lsp_types::Range, Exception> {
-    if !(range.start <= range.end) {
-        return Err(exception!("Inverted range provided to an LSP request: {:?}-{:?}", range.start, range.end));
-    }
-    Ok(lsp_types::Range { start: point_to_lsp(range.start), end: point_to_lsp(range.end) })
-}
-
-pub fn range_from_lsp(range: lsp_types::Range) -> Range<Unclipped<PointUtf16>> {
-    let mut start = point_from_lsp(range.start);
-    let mut end = point_from_lsp(range.end);
-    if start > end {
-        // Not logged: completions produce enough of these to hang the main thread on log writes (#36223).
-        mem::swap(&mut start, &mut end);
-    }
-    start..end
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use lexer::Class;
-
-    use super::BracketPair;
-    use super::BracketPairConfig;
-    use super::Language;
-    use super::LanguageConfig;
-    use super::LanguageConfigOverride;
-    use super::LanguageName;
-    use super::build_highlight_map;
-    use super::highlight_id_for_name;
-    use super::highlight_map::CaptureId;
 
     #[test]
     fn find_binary_exception_converts_to_and_from_exception() {
@@ -801,72 +512,5 @@ mod tests {
         let not_installed = FindBinaryException::NotInstalled(exception!("missing"));
         assert_eq!(Exception::from(not_installed).message, "missing");
         assert!(matches!(FindBinaryException::from(exception!("failed")), FindBinaryException::Other(_)));
-    }
-
-    #[test]
-    fn build_highlight_map_resolves_captures_against_the_theme() {
-        let map = build_highlight_map(&["keyword", "string.escape.unicode", "no_such_capture"]);
-        let id = |capture| map.get(CaptureId(capture));
-        assert!(id(0).is_some());
-        assert_eq!(id(0), highlight_id_for_name("keyword"));
-        // Falls back to the closest parent capture the theme styles.
-        assert_eq!(id(1), highlight_id_for_name("string.escape"));
-        assert_ne!(id(1), highlight_id_for_name("string"));
-        assert_eq!(id(2), None);
-        assert_eq!(id(3), None);
-    }
-
-    fn language(name: &str, quote_not_in: &[&str], overrides: &[&str]) -> Arc<Language> {
-        let quote = BracketPair { start: "\"".into(), end: "\"".into(), close: true, surround: true, newline: false };
-        Arc::new(Language::new(LanguageConfig {
-            name: LanguageName::new(name),
-            brackets: BracketPairConfig {
-                pairs: vec![quote],
-                disabled_scopes_by_bracket_ix: vec![quote_not_in.iter().map(|scope| (*scope).to_owned()).collect()],
-            },
-            overrides: overrides.iter().map(|name| ((*name).to_owned(), LanguageConfigOverride::default())).collect(),
-            ..LanguageConfig::default()
-        }))
-    }
-
-    #[test]
-    fn class_scope_selects_the_override_that_disables_brackets() {
-        let rust = language("Rust", &["string"], &[]);
-        assert_eq!(rust.config().overrides["string"].disabled_bracket_ixs, [0]);
-        let scope = |classes: &[(Class, bool)]| rust.class_scope(classes.iter().copied());
-        let closes_quote = |classes: &[(Class, bool)]| scope(classes).brackets().any(|(_, enabled)| enabled);
-
-        assert_eq!(scope(&[]).override_name(), None);
-        assert_eq!(scope(&[(Class::Code, true)]).override_name(), None);
-        // A string scope is exclusive of its ends, a comment scope inclusive.
-        assert_eq!(scope(&[(Class::String, true)]).override_name(), Some("string"));
-        assert_eq!(scope(&[(Class::String, false)]).override_name(), None);
-        assert_eq!(scope(&[(Class::Comment, false)]).override_name(), Some("comment"));
-        assert_eq!(scope(&[(Class::String, false), (Class::Comment, false)]).override_name(), Some("comment"));
-        assert!(closes_quote(&[]));
-        assert!(!closes_quote(&[(Class::String, true)]));
-        assert!(closes_quote(&[(Class::Comment, true)]));
-
-        // Markup text is a scope only for a language that configures `element`.
-        assert_eq!(scope(&[(Class::Text, true)]).override_name(), None);
-        let tsx = language("TSX", &[], &["element"]);
-        assert_eq!(tsx.class_scope([(Class::Text, false)]).override_name(), Some("element"));
-    }
-
-    #[test]
-    fn highlight_text_is_relative_to_the_range() {
-        let rust = language("Rust", &[], &[]);
-        assert!(rust.has_grammar());
-        let keyword = highlight_id_for_name("keyword").unwrap();
-        let source = "let a = fn_b();\nfn c() {}";
-        let start = source.find("fn c").unwrap();
-        let runs = rust.highlight_text(source, start..source.len()).collect::<Vec<_>>();
-        assert_eq!(runs.first(), Some(&(0..2, keyword)));
-        assert!(runs.iter().all(|(run, _)| run.end <= source.len() - start));
-
-        let plain = language("No Such Language", &[], &[]);
-        assert!(!plain.has_grammar());
-        assert_eq!(plain.highlight_text(source, 0..source.len()).count(), 0);
-        assert_eq!(highlight_id_for_name("no_such_capture"), None);
     }
 }

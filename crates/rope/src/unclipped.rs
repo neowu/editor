@@ -3,24 +3,12 @@ use std::ops::AddAssign;
 use std::ops::Sub;
 use std::ops::SubAssign;
 
-use crate::ChunkSummary;
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Unclipped<T>(pub T);
 
 impl<T> From<T> for Unclipped<T> {
     fn from(value: T) -> Self {
         Unclipped(value)
-    }
-}
-
-impl<'a, T: sum_tree::Dimension<'a, ChunkSummary>> sum_tree::Dimension<'a, ChunkSummary> for Unclipped<T> {
-    fn zero((): ()) -> Self {
-        Self(T::zero(()))
-    }
-
-    fn add_summary(&mut self, summary: &'a ChunkSummary, (): ()) {
-        self.0.add_summary(summary, ());
     }
 }
 

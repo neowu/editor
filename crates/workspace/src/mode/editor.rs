@@ -29,13 +29,13 @@ use ui::utils;
 use ui::utils::CARD_GAP;
 use ui::v_flex;
 
-use crate::Pane;
-use crate::PaneRenderContext;
 use crate::Workspace;
-use crate::WorkspaceMode;
 use crate::dock::Dock;
 use crate::dock::DockPosition;
 use crate::dock::DraggedDock;
+use crate::pane::Pane;
+use crate::pane_group::PaneRenderContext;
+use crate::workspace_mode::WorkspaceMode;
 
 impl Workspace {
     pub(super) fn render_editor_mode(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {

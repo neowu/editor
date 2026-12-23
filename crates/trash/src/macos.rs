@@ -7,9 +7,9 @@ use objc2_foundation::NSFileManager;
 use objc2_foundation::NSString;
 use objc2_foundation::NSURL;
 
-use crate::RestoreException;
-use crate::TrashItem;
-use crate::restore_from;
+use crate::restore::RestoreException;
+use crate::restore::TrashItem;
+use crate::restore::restore_from;
 
 /// `NSFileManager` needs no extra permissions and returns where the item landed, but Finder's
 /// "Put Back" isn't offered.

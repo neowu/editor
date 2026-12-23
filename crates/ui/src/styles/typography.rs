@@ -10,7 +10,7 @@ use gpui::div;
 use gpui::rems;
 
 use crate::font;
-use crate::rems_from_px;
+use crate::styles::units::rems_from_px;
 
 /// Extends [`gpui::Styled`] with typography-related styling methods.
 pub trait StyledTypography: Styled + Sized {

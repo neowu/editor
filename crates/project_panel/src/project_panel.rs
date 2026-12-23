@@ -68,8 +68,6 @@ use editor::Editor;
 use editor::EditorEvent;
 use exception::Exception;
 use exception::exception;
-use fs::IoException;
-use fuzzy::CharBag;
 use git::status::GitSummary;
 use git_ui_core::file_diff_view::FileDiffView;
 use gpui::Action;
@@ -92,7 +90,6 @@ use gpui::Pixels;
 use gpui::Point;
 use gpui::PromptLevel;
 use gpui::ScrollStrategy;
-use gpui::Subscription;
 use gpui::Task;
 use gpui::UniformListScrollHandle;
 use gpui::WeakEntity;
@@ -115,6 +112,10 @@ use project::Project;
 use project::ProjectPath;
 use project::git_store::GitStoreEvent;
 use project::git_store::RepositoryEvent;
+use render::ContextMenuPlacement;
+use render::DeployedContextMenu;
+use render::DiagnosticCount;
+use render::DragTarget;
 use rustc_hash::FxHashMap;
 use ui::Color;
 use ui::ContextMenu;
@@ -123,6 +124,11 @@ use ui::IconDecorationKind;
 use ui::IconSize;
 use ui::ScrollableHandle as _;
 use ui::utils as ui_utils;
+use visible_entries::LIBRARIES_ENTRY_ID;
+use visible_entries::LIBRARIES_WORKTREE_ID;
+use visible_entries::UpdateVisibleEntriesTask;
+use visible_entries::entry_file_name;
+use visible_entries::libraries_header_entry;
 use workspace::SelectedEntry;
 use workspace::Workspace;
 use workspace::WorkspaceActions;
@@ -137,7 +143,6 @@ use worktree::EntryKind;
 use worktree::ProjectEntryId;
 use worktree::Worktree;
 
-use crate::undo::Change;
 use crate::undo::UndoManager;
 
 mod clipboard;
@@ -150,14 +155,7 @@ mod visible_entries;
 
 const PROJECT_PANEL_KEY: &str = "ProjectPanel";
 const DEFAULT_WIDTH: Pixels = px(360.);
-const INDENT_SIZE: Pixels = px(20.);
-const TITLE_TOOLTIP_DELAY: Duration = Duration::from_millis(1500);
 const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
-/// The "External Libraries" group row is a one-entry section with ids that no
-/// worktree uses, so row indexing, selection and scrolling treat it like any other row.
-const LIBRARIES_WORKTREE_ID: WorktreeId = WorktreeId::from_usize(usize::MAX);
-const LIBRARIES_ENTRY_ID: ProjectEntryId = ProjectEntryId::from_usize(usize::MAX - 1);
-
 struct VisibleEntriesForWorktree {
     worktree_id: WorktreeId,
     /// Library worktrees are nested one level under the "External Libraries" row.
@@ -237,63 +235,13 @@ pub struct ProjectPanel {
     state: State,
 }
 
-struct UpdateVisibleEntriesTask {
-    _visible_entries_task: Task<()>,
-    focus_filename_editor: bool,
-    autoscroll: bool,
-    /// Kept across superseding updates, so a reveal isn't lost when another
-    /// update (e.g. a library becoming listed) replaces its task.
-    selected_entry: Option<(WorktreeId, ProjectEntryId)>,
-}
-
 #[derive(Debug)]
 struct TemporaryUnfoldedPendingState {
     previously_focused_leaf_entry: SelectedEntry,
     temporarily_unfolded_active_entry_id: ProjectEntryId,
 }
 
-impl Default for UpdateVisibleEntriesTask {
-    fn default() -> Self {
-        UpdateVisibleEntriesTask {
-            _visible_entries_task: Task::ready(()),
-            focus_filename_editor: Default::default(),
-            autoscroll: Default::default(),
-            selected_entry: None,
-        }
-    }
-}
-
-/// Where a context menu should appear when it is deployed.
-#[derive(Copy, Clone, Debug, PartialEq)]
-enum ContextMenuPlacement {
-    /// Slightly offset from the given mouse position, e.g. for a right click.
-    AtMouse(Point<Pixels>),
-    /// Next to the row of the entry the menu is deployed for, e.g. when opened from the keyboard.
-    AtEntry,
-}
-
 const CONTEXT_MENU_KEYBOARD_OFFSET: Point<Pixels> = point(px(2.), px(2.));
-
-struct DeployedContextMenu {
-    menu: Entity<ContextMenu>,
-    position: Point<Pixels>,
-    /// Which corner of the menu is placed at `position`, determining the direction the menu opens
-    /// in. When `None`, the menu is placed like any other anchored element.
-    anchor: Option<Anchor>,
-    _subscription: Subscription,
-}
-
-enum DragTarget {
-    /// Dragging on an entry.
-    Entry {
-        /// The entry currently under the mouse cursor during a drag operation.
-        entry_id: ProjectEntryId,
-        /// Highlight this entry along with all of its children.
-        highlight_entry_id: ProjectEntryId,
-    },
-    /// Dragging on background.
-    Background,
-}
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 struct FoldedDirectoryDragTarget {
@@ -351,32 +299,6 @@ impl ClipboardEntry {
             ClipboardEntry::Copied(_) => self,
             ClipboardEntry::Cut(entries) => ClipboardEntry::Copied(entries),
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum EntryTransferOperation {
-    Copy,
-    Move,
-}
-
-#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
-struct DiagnosticCount {
-    error_count: usize,
-    warning_count: usize,
-}
-
-impl DiagnosticCount {
-    fn capped_error_count(&self) -> String {
-        Self::capped_count(self.error_count)
-    }
-
-    fn capped_warning_count(&self) -> String {
-        Self::capped_count(self.warning_count)
-    }
-
-    fn capped_count(count: usize) -> String {
-        if count > 99 { "99+".to_owned() } else { count.to_string() }
     }
 }
 
@@ -531,33 +453,6 @@ pub fn init(workspace_actions: &mut WorkspaceActions) {
 enum Event {
     OpenedEntry { entry_id: ProjectEntryId, focus_opened_item: bool, allow_preview: bool },
     SplitEntry { entry_id: ProjectEntryId, allow_preview: bool, split_direction: Option<SplitDirection> },
-}
-
-struct DraggedProjectEntryView {
-    selection: SelectedEntry,
-    icon: SvgIcon,
-    filename: String,
-    click_offset: Point<Pixels>,
-    selections: Arc<[SelectedEntry]>,
-}
-
-/// The last entry of `root_id`'s subtree, given entries in depth-first order.
-fn last_entry_in_subtree<'a>(
-    entries: impl IntoIterator<Item = (ProjectEntryId, &'a RelPath)>,
-    root_id: ProjectEntryId,
-) -> Option<ProjectEntryId> {
-    let mut entries = entries.into_iter().skip_while(|(id, _)| *id != root_id);
-    let (_, root_path) = entries.next()?;
-    Some(entries.take_while(|(_, path)| path.starts_with(root_path)).last().map_or(root_id, |(id, _)| id))
-}
-
-enum TrashEntryOutcome {
-    /// Entry was trashed, returning the `Change` to record on the undo stack.
-    Trashed(Change),
-    /// The entry or its worktree was already gone.
-    Missing,
-    /// Trashing the entry failed at the OS level.
-    Failed,
 }
 
 struct RemovalPrompt {
@@ -2565,20 +2460,6 @@ impl ProjectPanel {
     }
 }
 
-/// A single-file worktree's root entry has an empty path, so its name is the worktree's root name.
-fn entry_file_name<'a>(entry: &'a Entry, root_name: &'a RelPath) -> &'a str {
-    entry.path.file_name().unwrap_or_else(|| root_name.as_unix_str())
-}
-
-const fn item_width_estimate(depth: usize, item_text_chars: usize, is_symlink: bool) -> usize {
-    const ICON_SIZE_FACTOR: usize = 2;
-    let mut item_width = depth * ICON_SIZE_FACTOR + item_text_chars;
-    if is_symlink {
-        item_width += ICON_SIZE_FACTOR;
-    }
-    item_width
-}
-
 impl EventEmitter<Event> for ProjectPanel {}
 
 impl EventEmitter<PanelEvent> for ProjectPanel {}
@@ -2665,37 +2546,6 @@ fn context_menu_placement(entry_bounds: Bounds<Pixels>, viewport_size: gpui::Siz
     }
 }
 
-fn explain_move_error(error: IoException, names: Option<&(String, String)>) -> Exception {
-    match (error, names) {
-        (IoException::AlreadyExists(error), Some((from, to))) => {
-            exception!(source = error, "Failed to move `{from}` to `{to}`. A file or folder already exists there.")
-        }
-        (error, _) => error.into(),
-    }
-}
-
-fn libraries_header_entry() -> GitEntry {
-    GitEntry {
-        entry: Entry {
-            id: LIBRARIES_ENTRY_ID,
-            kind: EntryKind::Dir,
-            path: RelPath::empty_arc(),
-            inode: 0,
-            mtime: None,
-            canonical_path: None,
-            is_ignored: false,
-            is_hidden: false,
-            is_always_included: false,
-            is_external: false,
-            size: 0,
-            char_bag: CharBag::default(),
-            is_fifo: false,
-            is_writable: false,
-        },
-        git_summary: GitSummary::default(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -2707,34 +2557,18 @@ mod tests {
     use super::GitEntry;
     use super::GitSummary;
     use super::HashSet;
-    use super::IoException;
     use super::MarkdownInlineCode;
     use super::ProjectEntryId;
     use super::ProjectPanel;
     use super::RelPath;
     use super::RemovalPrompt;
     use super::context_menu_placement;
-    use super::exception;
-    use super::explain_move_error;
-    use super::last_entry_in_subtree;
     use super::libraries_header_entry;
     use super::point;
     use super::px;
     use super::size;
     use super::sort_worktree_entries;
     use super::strongest_diagnostic_severity;
-
-    #[test]
-    fn explain_move_error_names_the_paths_of_a_collision() {
-        let names = ("a".to_owned(), "b".to_owned());
-        let exists = || IoException::AlreadyExists(exception!("exists"));
-        assert_eq!(
-            explain_move_error(exists(), Some(&names)).message,
-            "Failed to move `a` to `b`. A file or folder already exists there."
-        );
-        assert_eq!(explain_move_error(exists(), None).message, "exists");
-        assert_eq!(explain_move_error(IoException::NotFound(exception!("missing")), Some(&names)).message, "missing");
-    }
 
     #[test]
     fn removal_prompt_new_works() {
@@ -2776,22 +2610,6 @@ mod tests {
         assert_eq!(ProjectPanel::calculate_depth_and_difference(&entry("a"), &visible), (0, 1));
         assert_eq!(ProjectPanel::calculate_depth_and_difference(&entry("a/b/c"), &visible), (1, 2));
         assert_eq!(ProjectPanel::calculate_depth_and_difference(&entry("a/b/c/d"), &visible), (2, 1));
-    }
-
-    #[test]
-    fn last_entry_in_subtree_works() {
-        let paths =
-            ["", "a", "a/b", "a/b/c", "a/d", "ab", "e"].map(|path| RelPath::new(path.as_ref()).unwrap().into_owned());
-        let entries = || paths.iter().enumerate().map(|(ix, path)| (ProjectEntryId::from_usize(ix), path.as_ref()));
-        let id = ProjectEntryId::from_usize;
-
-        assert_eq!(last_entry_in_subtree(entries(), id(0)), Some(id(6)));
-        // `ab` shares the `a` prefix but is not inside `a`.
-        assert_eq!(last_entry_in_subtree(entries(), id(1)), Some(id(4)));
-        assert_eq!(last_entry_in_subtree(entries(), id(2)), Some(id(3)));
-        assert_eq!(last_entry_in_subtree(entries(), id(4)), Some(id(4)));
-        assert_eq!(last_entry_in_subtree(entries(), id(6)), Some(id(6)));
-        assert_eq!(last_entry_in_subtree(entries(), id(9)), None);
     }
 
     #[test]

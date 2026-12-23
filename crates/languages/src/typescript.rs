@@ -23,10 +23,10 @@ use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use task::SpawnInTerminal;
 
-use crate::LanguageDef;
-use crate::PackageJson;
-use crate::lines;
+use crate::language_def::LanguageDef;
+use crate::package_json::PackageJson;
 use crate::package_json::PackageJsonData;
+use crate::source_text::lines;
 use crate::tsgo::TsgoLspAdapter;
 
 struct TypeScriptContextProvider {

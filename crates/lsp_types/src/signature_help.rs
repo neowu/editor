@@ -1,8 +1,8 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::MarkupKind;
-use crate::WorkDoneProgressOptions;
+use crate::markup::MarkupKind;
+use crate::registration::WorkDoneProgressOptions;
 
 #[derive(Debug, Eq, PartialEq, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

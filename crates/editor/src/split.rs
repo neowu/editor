@@ -71,14 +71,14 @@ use workspace::searchable::SearchableItem;
 use workspace::searchable::SearchableItemHandle;
 use workspace::searchable::SeedQuery;
 
-use crate::Autoscroll;
-use crate::DefaultDiffHunkRenderer;
-use crate::DiffHunkRenderer;
-use crate::DisplayMap;
 use crate::Editor;
 use crate::EditorEvent;
 use crate::display_map::Companion;
+use crate::display_map::DisplayMap;
 use crate::element::SplitSide;
+use crate::git::DefaultDiffHunkRenderer;
+use crate::git::DiffHunkRenderer;
+use crate::scroll::Autoscroll;
 use crate::scroll::ScrollAnchor;
 use crate::scroll::ScrollOffset;
 // lint: expect(module_cycle)

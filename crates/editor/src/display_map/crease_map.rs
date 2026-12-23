@@ -20,7 +20,7 @@ use sum_tree::Bias;
 use sum_tree::SeekTarget;
 use sum_tree::SumTree;
 
-use crate::FoldPlaceholder;
+use crate::display_map::fold_map::FoldPlaceholder;
 
 #[derive(Copy, Clone, Default, Debug, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub(crate) struct CreaseId(usize);

@@ -12,12 +12,12 @@ use gpui::Styled as _;
 use gpui::StyledText;
 use gpui::Window;
 
-use crate::Color;
-use crate::LabelCommon;
-use crate::LabelLike;
-use crate::LabelSize;
-use crate::LineHeightStyle;
+use crate::components::label::label_like::LabelCommon;
+use crate::components::label::label_like::LabelLike;
+use crate::components::label::label_like::LabelSize;
+use crate::components::label::label_like::LineHeightStyle;
 use crate::font;
+use crate::styles::Color;
 use crate::utils::replace_control_characters;
 
 #[derive(IntoElement)]

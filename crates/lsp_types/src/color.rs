@@ -1,12 +1,12 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::DocumentSelector;
-use crate::DynamicRegistrationClientCapabilities;
-use crate::PartialResultParams;
-use crate::Range;
-use crate::TextDocumentIdentifier;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::TextDocumentIdentifier;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::DocumentSelector;
+use crate::registration::DynamicRegistrationClientCapabilities;
 
 pub type DocumentColorClientCapabilities = DynamicRegistrationClientCapabilities;
 

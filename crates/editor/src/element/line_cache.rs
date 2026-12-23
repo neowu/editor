@@ -19,11 +19,11 @@ use super::EditorElement;
 use super::EditorLayout;
 use super::line::LineContent;
 use super::line::LineWithInvisibles;
-use crate::DisplayPoint;
-use crate::DisplayRow;
-use crate::DisplaySnapshot;
 use crate::EditorSnapshot;
 use crate::EditorStyle;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
+use crate::display_map::DisplaySnapshot;
 
 /// Rows kept around the visible ones, as a multiple of the visible row count.
 const ROW_CACHE_MARGIN: u32 = 2;

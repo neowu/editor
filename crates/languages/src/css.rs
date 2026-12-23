@@ -15,7 +15,7 @@ use lsp_types::Uri;
 use rustc_hash::FxHashMap;
 use serde_json::json;
 
-use crate::LanguageDef;
+use crate::language_def::LanguageDef;
 use crate::npx;
 
 struct CssLspAdapter;

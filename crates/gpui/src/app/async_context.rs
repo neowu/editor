@@ -6,31 +6,31 @@ use std::rc::Weak;
 use exception::Exception;
 use exception::exception;
 
-use super::Context;
-use super::WeakEntity;
+use super::context::Context;
+use super::entity_map::WeakEntity;
+use crate::app::App;
+use crate::app::AppCell;
+use crate::app::AppContext;
+use crate::app::GpuiBorrow;
+use crate::app::Reservation;
+use crate::app::VisualContext;
+use crate::app::entity_map::Entity;
+use crate::app::entity_map::EntityId;
 // lint: expect(module_cycle)
-use crate::AnyView;
+use crate::element::Render;
+use crate::executor::BackgroundExecutor;
 // lint: expect(module_cycle)
-use crate::AnyWindowHandle;
-use crate::App;
-use crate::AppCell;
-use crate::AppContext;
-use crate::BackgroundExecutor;
-use crate::Entity;
-use crate::EntityId;
+use crate::executor::ForegroundExecutor;
+use crate::executor::Task;
+use crate::global::Global;
 // lint: expect(module_cycle)
-use crate::ForegroundExecutor;
-use crate::Global;
-use crate::GpuiBorrow;
+use crate::view::AnyView;
 // lint: expect(module_cycle)
-use crate::Render;
-use crate::Reservation;
-use crate::Task;
-use crate::VisualContext;
+use crate::window::AnyWindowHandle;
 // lint: expect(module_cycle)
-use crate::Window;
+use crate::window::Window;
 // lint: expect(module_cycle)
-use crate::WindowHandle;
+use crate::window::WindowHandle;
 
 /// A `'static` handle to [App] that can be held across `await` points; holds a weak reference, so methods panic
 /// if the app is dropped (foreground tasks from `cx.spawn()` never see this: the executor checks liveness first).

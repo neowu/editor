@@ -1,20 +1,20 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::Command;
-use crate::LSPAny;
-use crate::Location;
-use crate::MarkupContent;
-use crate::Position;
-use crate::Range;
-use crate::ResolveSupport;
-use crate::StaticRegistrationOptions;
-use crate::TextDocumentIdentifier;
-use crate::TextDocumentRegistrationOptions;
-use crate::TextEdit;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
+use crate::base::LSPAny;
+use crate::base::Location;
+use crate::base::Position;
+use crate::base::Range;
+use crate::base::ResolveSupport;
+use crate::base::TextDocumentIdentifier;
+use crate::command::Command;
+use crate::edit::TextEdit;
 use crate::lsp_enum::lsp_enum;
+use crate::markup::MarkupContent;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::StaticRegistrationOptions;
+use crate::registration::TextDocumentRegistrationOptions;
+use crate::registration::WorkDoneProgressOptions;
 
 #[derive(Debug, Eq, PartialEq, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

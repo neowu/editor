@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::FontId;
-use crate::Pixels;
-use crate::SharedString;
-use crate::TextRun;
-use crate::TextSystem;
-use crate::px;
+use crate::geometry::Pixels;
+use crate::geometry::px;
+use crate::shared_string::SharedString;
+use crate::text_system::FontId;
+use crate::text_system::TextRun;
+use crate::text_system::TextSystem;
 
 /// Determines whether to truncate text from the start or end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -23,7 +23,7 @@ use super::EditorLayout;
 use crate::Editor;
 use crate::hover_popover;
 use crate::rust_analyzer_ext;
-use crate::scroll::scroll_amount::ScrollAmount;
+use crate::scroll::ScrollAmount;
 
 impl EditorElement {
     pub(super) fn register_actions(&self, window: &mut Window, cx: &App) {

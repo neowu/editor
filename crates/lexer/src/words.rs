@@ -2,7 +2,6 @@
 
 use rustc_hash::FxHashMap;
 
-use crate::Previous;
 use crate::scan::is_ident_start;
 
 type Literals = Vec<(Box<[u8]>, u8)>;
@@ -172,6 +171,14 @@ impl Words {
         }
         (end, before.or(self.default))
     }
+}
+
+/// The last token a rule matched, which classifies the word after it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Previous {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) is_word: bool,
 }
 
 #[cfg(test)]

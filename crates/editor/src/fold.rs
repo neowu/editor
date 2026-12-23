@@ -15,20 +15,14 @@ use super::AnyElement;
 use super::App;
 use super::AppContext as _;
 use super::Arc;
-use super::Autoscroll;
 use super::BufferId;
-use super::ChunkRendererId;
 use super::Context;
-use super::Crease;
 use super::Disclosure;
-use super::DisplayMap;
-use super::DisplayPoint;
 use super::Editor;
 use super::EditorEvent;
 use super::EditorSnapshot;
 use super::Element as _;
 use super::Entity;
-use super::FoldPlaceholder;
 use super::FxHashSet;
 use super::GutterDimensions;
 use super::ItemBufferKind;
@@ -41,10 +35,16 @@ use super::Range;
 use super::RangeExt;
 use super::SelectionExt as _;
 use super::Styled as _;
-use super::ToDisplayPoint as _;
 use super::Window;
 use super::WorkspaceItem as _;
+use super::display_map::ChunkRendererId;
+use super::display_map::Crease;
+use super::display_map::DisplayMap;
+use super::display_map::DisplayPoint;
+use super::display_map::FoldPlaceholder;
+use super::display_map::ToDisplayPoint as _;
 use super::div;
+use super::scroll::Autoscroll;
 
 impl GutterDimensions {
     /// Use with `justify_end` and `gutter_width` to right-align content with the line numbers.

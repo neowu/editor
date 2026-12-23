@@ -1,7 +1,7 @@
 use gpui::Div;
 use gpui::div;
 
-use crate::StyledExt as _;
+use crate::traits::styled_ext::StyledExt as _;
 
 /// Horizontally stacks elements. Sets `flex()`, `flex_row()`, `items_center()`.
 pub fn h_flex() -> Div {

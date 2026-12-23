@@ -8,14 +8,14 @@ pub(crate) use easing::linear;
 pub use easing::pulsating_between;
 use smallvec::SmallVec;
 
-use crate::AnyElement;
-use crate::App;
-use crate::Element;
-use crate::ElementId;
-use crate::GlobalElementId;
-use crate::IntoElement;
-use crate::ParentElement;
-use crate::Window;
+use crate::app::App;
+use crate::element::AnyElement;
+use crate::element::Element;
+use crate::element::GlobalElementId;
+use crate::element::IntoElement;
+use crate::element::ParentElement;
+use crate::window::ElementId;
+use crate::window::Window;
 
 /// An animation that can be applied to an element.
 #[derive(Clone)]

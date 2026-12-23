@@ -215,6 +215,7 @@ fn jsx_start(source: &[u8], start: usize) -> Option<usize> {
 }
 
 /// The first `needle`, which is lower case, in `source` from `from` on, in any ASCII case.
+// lint: expect(misplaced_item) grouped with the other text scanners
 pub(crate) fn find_ignore_case(source: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     let first = [needle[0], needle[0].to_ascii_uppercase()];
     let mut at = from;
@@ -237,6 +238,7 @@ pub(crate) struct Fence<'a> {
 
 /// A fence opens with three or more `` ` `` or `~` and closes at a line with only as many or
 /// more.
+// lint: expect(misplaced_item) grouped with the other text scanners
 pub(crate) fn fence(source: &[u8], open: usize, line_end: usize) -> Fence<'_> {
     let mark = source[open];
     let run = |from: usize| source[from..].iter().take_while(|byte| **byte == mark).count();

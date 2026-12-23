@@ -23,13 +23,13 @@ use rustc_hash::FxHashSet;
 use sum_tree::SumTree;
 use text::BufferId;
 
-use crate::ConflictSet;
 use crate::git_store::GitStore;
 use crate::git_store::GitStoreEvent;
 use crate::git_store::Repository;
 use crate::git_store::RepositoryEvent;
 use crate::git_store::RepositorySnapshot;
 use crate::git_store::StatusEntry;
+use crate::git_store::conflict_set::ConflictSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiffBase {

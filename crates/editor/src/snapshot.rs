@@ -1,9 +1,11 @@
+use std::fmt::Debug;
 use std::ops::Deref;
 use std::sync::Arc;
 
 use gpui::App;
 use gpui::FontId;
 use gpui::Pixels;
+use gpui::Size;
 use gpui::Window;
 use gpui::px;
 use multi_buffer::MultiBufferPoint;
@@ -14,6 +16,7 @@ use super::Editor;
 use super::EditorSnapshot;
 use super::GutterDimensions;
 use super::MIN_LINE_NUMBER_DIGITS;
+use crate::SearchResultsStatus;
 use crate::display_map::DisplayRow;
 use crate::display_map::DisplaySnapshot;
 // lint: expect(module_cycle)
@@ -262,6 +265,20 @@ impl Deref for EditorSnapshot {
 /// Width of line number `number` (at least 1), as one digit advance per digit.
 fn line_number_width(number: u32, ch_advance: Pixels) -> Pixels {
     ch_advance * (number.ilog10() + 1) as f32
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SearchResultsHold {
+    pub(crate) status: SearchResultsStatus,
+    pub(crate) min_line_number_digits: usize,
+    pub(crate) settled_scroll_range: Option<SettledScrollRange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SettledScrollRange {
+    pub(crate) range: Size<Pixels>,
+    pub(crate) editor_width: Pixels,
+    pub(crate) editor_bounds_size: Size<Pixels>,
 }
 
 #[cfg(test)]

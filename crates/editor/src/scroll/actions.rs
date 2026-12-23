@@ -7,13 +7,13 @@ use gpui::Context;
 use gpui::Point;
 use gpui::Window;
 
-use crate::Autoscroll;
 use crate::Editor;
 use crate::EditorMode;
-use crate::NextScrollCursorCenterTopBottom;
-use crate::SCROLL_CENTER_TOP_BOTTOM_DEBOUNCE_TIMEOUT;
 use crate::display_map::DisplayRow;
+use crate::scroll::NextScrollCursorCenterTopBottom;
+use crate::scroll::SCROLL_CENTER_TOP_BOTTOM_DEBOUNCE_TIMEOUT;
 use crate::scroll::ScrollOffset;
+use crate::scroll::autoscroll::Autoscroll;
 
 impl Editor {
     pub(crate) fn next_screen(&mut self, _: &NextScreen, window: &mut Window, cx: &mut Context<Editor>) {

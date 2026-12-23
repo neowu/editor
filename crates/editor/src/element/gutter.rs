@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use actions::editor::CodeActionSource;
@@ -63,9 +62,6 @@ use super::LineNumberLayout;
 use super::LineNumberSegment;
 use super::LineNumberStyle;
 use super::SplitSide;
-use crate::DisplayDiffHunk;
-use crate::DisplayPoint;
-use crate::DisplayRow;
 use crate::Editor;
 use crate::EditorSnapshot;
 use crate::EditorStyle;
@@ -74,7 +70,10 @@ use crate::MIN_LINE_NUMBER_DIGITS;
 use crate::RowExt as _;
 use crate::code_context_menus::CodeActionsMenu;
 use crate::display_map::Block;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
 use crate::display_map::ToDisplayPoint as _;
+use crate::git::DisplayDiffHunk;
 use crate::git::blame::BlameRenderer;
 use crate::git::blame::GitBlame;
 use crate::git::blame::GlobalBlameRenderer;
@@ -822,19 +821,6 @@ impl Gutter<'_> {
 
         button.prepaint_as_root(self.hitbox.origin + point(x, y), available_space, window, cx);
         button
-    }
-}
-
-/// Block rows are skipped: none can be the current line, and the split's left side draws no header over
-/// them, so a highlight there shows as a stray band around a folded file's header.
-pub(super) fn mark_active_rows(
-    active_rows: &mut BTreeMap<DisplayRow, LineHighlightSpec>,
-    rows: RangeInclusive<u32>,
-    has_selection: bool,
-    is_block_line: impl Fn(DisplayRow) -> bool,
-) {
-    for row in rows.map(DisplayRow).filter(|row| !is_block_line(*row)) {
-        active_rows.entry(row).or_default().selection |= has_selection;
     }
 }
 

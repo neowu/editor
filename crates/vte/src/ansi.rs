@@ -22,8 +22,8 @@ use log::debug;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::Params;
-use crate::ParamsIter;
+use crate::params::Params;
+use crate::params::ParamsIter;
 use crate::program_status::ProgramStatusReport;
 
 /// Maximum time before a synchronized update is aborted.

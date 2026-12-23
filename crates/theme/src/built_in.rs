@@ -13,15 +13,15 @@ use gpui::WindowBackgroundAppearance;
 use gpui::rgb;
 use gpui::transparent_black;
 
-use crate::AccentColors;
-use crate::Appearance;
-use crate::CursorColors;
-use crate::StatusColors;
-use crate::SyntaxTheme;
-use crate::SystemColors;
-use crate::Theme;
-use crate::ThemeColors;
-use crate::ThemeStyles;
+use crate::styles::AccentColors;
+use crate::styles::Appearance;
+use crate::styles::CursorColors;
+use crate::styles::StatusColors;
+use crate::styles::SystemColors;
+use crate::styles::Theme;
+use crate::styles::ThemeColors;
+use crate::styles::ThemeStyles;
+use crate::syntax_theme::SyntaxTheme;
 
 /// Buffer and terminal line height, relative to the font size.
 pub const BUFFER_LINE_HEIGHT: f32 = 1.618;

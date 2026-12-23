@@ -16,7 +16,7 @@ use text::OffsetRangeExt as _;
 use text::ToOffset as _;
 
 use crate::Editor;
-use crate::HighlightKey;
+use crate::display_map::HighlightKey;
 
 pub(crate) struct ReferenceFile {
     buffer: Entity<Buffer>,

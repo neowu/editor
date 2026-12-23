@@ -36,7 +36,7 @@ use workspace::Workspace;
 use workspace::item::ItemHandle;
 use workspace::status_item_color;
 
-use crate::ProjectDiagnosticsEditor;
+use crate::project_diagnostics::ProjectDiagnosticsEditor;
 
 /// The status bar item that displays diagnostic counts.
 pub struct DiagnosticIndicator {

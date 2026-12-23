@@ -32,6 +32,7 @@ use workspace::Workspace;
 use workspace::WorkspaceActions;
 
 use crate::worktree_branch::header_text_button;
+use crate::worktree_branch::render_worktree_and_branch;
 
 mod worktree_branch;
 
@@ -87,9 +88,15 @@ pub(crate) struct TitleBar {
 impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = ActiveRepository::of(&self.project, cx);
-        let worktree_and_branch = active
-            .repository
-            .and_then(|repository| self.render_worktree_and_branch(repository, active.linked_worktree_name, cx));
+        let worktree_and_branch = active.repository.and_then(|repository| {
+            render_worktree_and_branch(
+                &self.workspace,
+                self.project.clone(),
+                repository,
+                active.linked_worktree_name,
+                cx,
+            )
+        });
         h_flex()
             .h_full()
             .child(self.render_project_name(active.project_name.as_ref(), window, cx))

@@ -12,7 +12,6 @@ use workspace::path_link::OpenTarget;
 use workspace::path_link::PathMatching;
 use workspace::path_link::resolve_open_target;
 
-use super::HoverTarget;
 use super::HoveredWord;
 use super::TerminalView;
 
@@ -106,4 +105,10 @@ fn possibly_open_target(
         let opened = open_resolved_target(&workspace, &open_target, cx).await?;
         Ok(opened.then_some(open_target))
     })
+}
+
+#[derive(Debug)]
+pub(crate) struct HoverTarget {
+    pub(crate) tooltip: String,
+    pub(crate) hovered_word: HoveredWord,
 }

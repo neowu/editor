@@ -24,13 +24,13 @@ use ui::POPOVER_Y_PADDING;
 
 use super::EditorElement;
 use super::EditorLayout;
-use super::LineWithInvisibles;
-use crate::DisplayPoint;
-use crate::DisplayRow;
+use super::line::LineWithInvisibles;
 use crate::EditorSnapshot;
 use crate::EditorStyle;
 use crate::Point;
 use crate::RowExt as _;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
 use crate::scroll::ScrollPixelOffset;
 
 const MENU_GAP: Pixels = px(4.);

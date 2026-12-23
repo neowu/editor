@@ -2,12 +2,12 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Command;
-use crate::DynamicRegistrationClientCapabilities;
-use crate::PartialResultParams;
-use crate::Range;
-use crate::TextDocumentIdentifier;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::TextDocumentIdentifier;
+use crate::command::Command;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::DynamicRegistrationClientCapabilities;
 
 pub type CodeLensClientCapabilities = DynamicRegistrationClientCapabilities;
 

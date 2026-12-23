@@ -4,7 +4,7 @@ use std::sync::Arc;
 use exception::Exception;
 use exception::exception;
 
-use crate::Oid;
+use crate::oid::Oid;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct StashEntry {

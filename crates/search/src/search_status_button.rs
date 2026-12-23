@@ -14,7 +14,7 @@ use workspace::ItemHandle;
 use workspace::StatusItemView;
 use workspace::status_item_color;
 
-use crate::ProjectSearchView;
+use crate::project_search::ProjectSearchView;
 
 const SEARCH_ICON: SvgIcon = icons::MAGNIFYING_GLASS;
 

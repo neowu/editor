@@ -1,18 +1,18 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::LSPAny;
-use crate::Location;
-use crate::OneOf;
-use crate::PartialResultParams;
-use crate::ResolveSupport;
-use crate::SymbolInformation;
-use crate::SymbolKind;
-use crate::SymbolKindCapability;
-use crate::SymbolTag;
-use crate::TagSupport;
-use crate::Uri;
-use crate::WorkDoneProgressParams;
+use crate::base::LSPAny;
+use crate::base::Location;
+use crate::base::OneOf;
+use crate::base::ResolveSupport;
+use crate::base::TagSupport;
+use crate::document_symbols::SymbolInformation;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::symbol::SymbolKind;
+use crate::symbol::SymbolKindCapability;
+use crate::symbol::SymbolTag;
+use crate::uri::Uri;
 
 #[derive(Debug, Eq, PartialEq, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

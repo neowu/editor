@@ -18,23 +18,22 @@ use text::Edit;
 use text::OffsetRangeExt as _;
 use text::Patch;
 
-use crate::Anchor;
 use crate::BufferState;
 use crate::BufferStateSnapshot;
 use crate::BufferStatus;
 use crate::DiffChangeKind;
 use crate::Event;
 use crate::Excerpt;
-use crate::ExcerptOffset;
 use crate::ExcerptRange;
 use crate::ExcerptSummary;
 use crate::ExpandExcerptDirection;
 use crate::MultiBuffer;
-use crate::MultiBufferOffset;
-use crate::PathKey;
 use crate::PathKeyIndex;
-use crate::build_excerpt_ranges;
-use crate::remove_diff_state;
+use crate::anchor::Anchor;
+use crate::dimension::ExcerptOffset;
+use crate::dimension::MultiBufferOffset;
+use crate::path_key::PathKey;
+use crate::sync::DiffStateSnapshot;
 
 impl MultiBuffer {
     pub fn location_for_path(&self, path: &PathKey, cx: &App) -> Option<Anchor> {
@@ -746,4 +745,33 @@ fn include_preceding_separators(
 fn follows_separator(cursor: &mut Cursor<Excerpt, ExcerptOffset>, offset: ExcerptOffset) -> bool {
     cursor.seek(&offset, Bias::Left);
     cursor.end() == offset && cursor.item().is_some_and(|excerpt| excerpt.has_trailing_newline)
+}
+
+fn remove_diff_state(diffs: &mut SumTree<DiffStateSnapshot>, buffer_id: BufferId) {
+    let key = Some(buffer_id);
+    let mut cursor = diffs.cursor::<Option<BufferId>>(());
+    let mut new_tree = cursor.slice(&key, Bias::Left);
+    if key == cursor.end() {
+        cursor.next();
+    }
+    new_tree.append(cursor.suffix(), ());
+    drop(cursor);
+    *diffs = new_tree;
+}
+
+pub fn build_excerpt_ranges(
+    ranges: impl IntoIterator<Item = Range<Point>>,
+    context_line_count: u32,
+    buffer_snapshot: &BufferSnapshot,
+) -> Vec<ExcerptRange<Point>> {
+    ranges
+        .into_iter()
+        .map(|range| {
+            let start_row = range.start.row.saturating_sub(context_line_count);
+            let start = Point::new(start_row, 0);
+            let end_row = (range.end.row + context_line_count).min(buffer_snapshot.max_point().row);
+            let end = Point::new(end_row, buffer_snapshot.line_len(end_row));
+            ExcerptRange { context: start..end, primary: range }
+        })
+        .collect()
 }

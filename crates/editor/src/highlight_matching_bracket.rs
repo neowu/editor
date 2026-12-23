@@ -5,9 +5,9 @@ use language::CursorShape;
 use multi_buffer::MultiBufferOffset;
 
 use crate::Editor;
-use crate::HighlightKey;
 use crate::RangeToAnchorExt as _;
 use crate::display_map::DisplaySnapshot;
+use crate::display_map::HighlightKey;
 
 impl Editor {
     pub(crate) fn refresh_matching_bracket_highlights(&mut self, snapshot: &DisplaySnapshot, cx: &mut Context<Editor>) {

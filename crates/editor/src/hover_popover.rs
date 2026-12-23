@@ -74,14 +74,14 @@ use workspace::OpenOptions;
 use workspace::OpenVisible;
 use workspace::Workspace;
 
-use crate::DisplayPoint;
-use crate::DisplayRow;
 use crate::Editor;
 use crate::EditorSnapshot;
-use crate::GlobalDiagnosticRenderer;
-use crate::HighlightKey;
 use crate::TextLayoutDetails;
 use crate::code_lens::HoverCodeLens;
+use crate::diagnostics::GlobalDiagnosticRenderer;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
+use crate::display_map::HighlightKey;
 use crate::display_map::InlayHighlight;
 use crate::display_map::ToDisplayPoint as _;
 use crate::display_map::is_invisible;

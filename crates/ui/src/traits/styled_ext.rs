@@ -1,6 +1,6 @@
 use gpui::Styled;
 
-use crate::ElevationIndex;
+use crate::styles::ElevationIndex;
 
 fn elevated<E: Styled>(this: E, index: ElevationIndex) -> E {
     this.bg(theme::theme().colors().elevated_surface_background)

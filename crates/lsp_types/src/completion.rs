@@ -11,30 +11,20 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::value::SeqAccessDeserializer;
 use serde_json::Value;
 
-use crate::Command;
-use crate::Documentation;
-use crate::MarkupKind;
-use crate::PartialResultParams;
-use crate::Range;
-use crate::ResolveSupport;
-use crate::TagSupport;
-use crate::TextDocumentPositionParams;
-use crate::TextDocumentRegistrationOptions;
-use crate::TextEdit;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::ResolveSupport;
+use crate::base::TagSupport;
+use crate::base::TextDocumentPositionParams;
+use crate::command::Command;
+use crate::edit::InsertTextFormat;
+use crate::edit::TextEdit;
 use crate::lsp_enum::lsp_enum;
-
-/// Defines how to interpret the insert text in a completion item.
-#[derive(Eq, PartialEq, Clone, Copy, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct InsertTextFormat(i32);
-lsp_enum! {
-impl InsertTextFormat {
-    const PLAIN_TEXT: InsertTextFormat = InsertTextFormat(1);
-    pub const SNIPPET: InsertTextFormat = InsertTextFormat(2);
-}
-}
+use crate::markup::Documentation;
+use crate::markup::MarkupKind;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::TextDocumentRegistrationOptions;
+use crate::registration::WorkDoneProgressOptions;
 
 /// The kind of a completion entry.
 #[derive(Eq, PartialEq, Clone, Copy, Serialize, Deserialize)]

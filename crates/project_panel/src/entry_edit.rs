@@ -40,7 +40,6 @@ use super::NEW_ENTRY_ID;
 use super::ProjectPanel;
 use super::RemovalPrompt;
 use super::TemporaryUnfoldedPendingState;
-use super::TrashEntryOutcome;
 use super::ValidationState;
 use super::sort_worktree_entries;
 use crate::undo::Change;
@@ -622,4 +621,13 @@ impl ProjectPanel {
         // No neighbour sibling found, fall back to parent
         Some(SelectedEntry { worktree_id, entry_id: parent_entry.id })
     }
+}
+
+enum TrashEntryOutcome {
+    /// Entry was trashed, returning the `Change` to record on the undo stack.
+    Trashed(Change),
+    /// The entry or its worktree was already gone.
+    Missing,
+    /// Trashing the entry failed at the OS level.
+    Failed,
 }

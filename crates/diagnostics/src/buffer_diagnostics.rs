@@ -71,8 +71,8 @@ use workspace::item::ItemEvent;
 use workspace::item::SaveOptions;
 use workspace::item::TabContentParams;
 
-use crate::DIAGNOSTICS_UPDATE_DEBOUNCE;
-use crate::context_range_for_entry;
+use crate::diagnostic_excerpt::DIAGNOSTICS_UPDATE_DEBOUNCE;
+use crate::diagnostic_excerpt::context_range_for_entry;
 use crate::diagnostic_renderer::DiagnosticBlock;
 use crate::diagnostic_renderer::DiagnosticRenderer;
 use crate::diagnostic_renderer::DiagnosticsEditor;

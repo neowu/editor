@@ -35,7 +35,7 @@ use gpui::px;
 use gpui::relative;
 use gpui::size;
 
-use crate::ButtonCommon;
+use crate::components::button::ButtonCommon;
 use crate::styles::rems_from_px;
 use crate::traits::clickable::Clickable;
 use crate::traits::toggleable::Toggleable;

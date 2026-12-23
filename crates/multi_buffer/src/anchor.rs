@@ -10,14 +10,14 @@ use sum_tree::Bias;
 use text::BufferId;
 
 use super::MultiBufferSnapshot;
-use super::ToOffset;
-use super::ToPoint;
+use super::dimension::ToOffset;
+use super::dimension::ToPoint;
 use crate::ExcerptSummary;
-use crate::MultiBufferOffset;
-use crate::MultiBufferOffsetUtf16;
-use crate::PathKey;
 use crate::PathKeyIndex;
+use crate::dimension::MultiBufferOffset;
+use crate::dimension::MultiBufferOffsetUtf16;
 use crate::find_diff_state;
+use crate::path_key::PathKey;
 
 /// A multibuffer anchor derived from an anchor into a specific excerpted buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

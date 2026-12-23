@@ -13,12 +13,12 @@ use smallvec::SmallVec;
 use sum_tree::Bias;
 use text::BufferSnapshot as TextBufferSnapshot;
 
-use crate::HighlightId;
-use crate::HighlightMap;
-use crate::Language;
-use crate::build_highlight_map;
-use crate::highlight_id_for_name;
 use crate::highlight_map::CaptureId;
+use crate::highlight_map::HighlightId;
+use crate::highlight_map::HighlightMap;
+use crate::highlight_map::build_highlight_map;
+use crate::highlight_map::highlight_id_for_name;
+use crate::language_name::LanguageName;
 
 /// Buffers larger than this are not lexed, as every edit lexes the whole buffer.
 const MAX_BUFFER_LEN: usize = 1024 * 1024;
@@ -469,9 +469,8 @@ pub(crate) struct LexerTokens {
 
 impl LexerTokens {
     /// For a language the lexer has a grammar for, by the language's name.
-    pub(crate) fn for_language(language: Option<&Language>) -> Option<Self> {
-        let language = language?;
-        let grammar = lexer::grammar(language.name().as_ref())?;
+    pub(crate) fn for_language(name: Option<&LanguageName>) -> Option<Self> {
+        let grammar = lexer::grammar(name?.as_ref())?;
         Some(Self { grammar, structural: true, tokens: Arc::default() })
     }
 
@@ -513,15 +512,9 @@ mod tests {
     use text::BufferId;
 
     use super::*;
-    use crate::LanguageConfig;
-    use crate::LanguageName;
 
     fn tokens(source: &str) -> Tokens {
         Tokens::new(lexer::grammar("rust").unwrap(), source)
-    }
-
-    fn language(name: &str) -> Language {
-        Language::new(LanguageConfig { name: LanguageName::new(name), ..Default::default() })
     }
 
     fn id(name: &str) -> HighlightId {
@@ -633,7 +626,7 @@ mod tests {
         let tokens = LexerTokens::for_grammar(lexer::grammar("toml").unwrap());
         assert!(!tokens.structural());
         assert_eq!(tokens.grammar().name(), "toml");
-        assert!(LexerTokens::for_language(Some(&language("Rust"))).unwrap().structural());
+        assert!(LexerTokens::for_language(Some(&LanguageName::new("Rust"))).unwrap().structural());
     }
 
     #[test]
@@ -804,8 +797,8 @@ mod tests {
 
     #[test]
     fn for_language_needs_a_lexer_grammar() {
-        assert!(LexerTokens::for_language(Some(&language("Rust"))).is_some());
-        assert!(LexerTokens::for_language(Some(&language("No Such Language"))).is_none());
+        assert!(LexerTokens::for_language(Some(&LanguageName::new("Rust"))).is_some());
+        assert!(LexerTokens::for_language(Some(&LanguageName::new("No Such Language"))).is_none());
         assert!(LexerTokens::for_language(None).is_none());
     }
 
@@ -916,7 +909,7 @@ fn case(a: [u8; 2]) {
 
     #[test]
     fn tokens_are_lexed_once_per_reset() {
-        let mut lexer_tokens = LexerTokens::for_language(Some(&language("Rust"))).unwrap();
+        let mut lexer_tokens = LexerTokens::for_language(Some(&LanguageName::new("Rust"))).unwrap();
         let mut buffer = TextBuffer::new(BufferId::new(1).unwrap(), "(a)");
         let old_text = buffer.snapshot().clone();
         let old = lexer_tokens.clone();

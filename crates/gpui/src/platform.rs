@@ -22,50 +22,50 @@ use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::Action;
+use crate::action::Action;
 // lint: expect(module_cycle)
-use crate::AnyWindowHandle;
+use crate::app::App;
 // lint: expect(module_cycle)
-use crate::App;
+use crate::app::AsyncWindowContext;
+use crate::assets::RenderImageParams;
+use crate::color::Hsla;
+use crate::executor::BackgroundExecutor;
+use crate::executor::ForegroundExecutor;
+use crate::executor::Priority;
+use crate::geometry::Bounds;
+use crate::geometry::DevicePixels;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::Size;
+use crate::geometry::point;
+use crate::geometry::px;
 // lint: expect(module_cycle)
-use crate::AsyncWindowContext;
-use crate::BackgroundExecutor;
-use crate::Bounds;
+use crate::interactive::PlatformInput;
 // lint: expect(module_cycle)
-use crate::DEFAULT_WINDOW_SIZE;
-use crate::DevicePixels;
+use crate::keymap::Keymap;
 // lint: expect(module_cycle)
-use crate::DispatchEventResult;
+use crate::scene::Scene;
+use crate::shared_string::SharedString;
+use crate::svg_renderer::RenderSvgParams;
+use crate::text_system::Font;
+use crate::text_system::FontId;
+use crate::text_system::FontMetrics;
+use crate::text_system::FontRun;
+use crate::text_system::GlyphId;
+use crate::text_system::LineLayout;
+use crate::text_system::RenderGlyphParams;
 // lint: expect(module_cycle)
-use crate::FocusId;
-use crate::Font;
-use crate::FontId;
-use crate::FontMetrics;
-use crate::FontRun;
-use crate::ForegroundExecutor;
-use crate::GlyphId;
-use crate::Hsla;
+use crate::window::AnyWindowHandle;
 // lint: expect(module_cycle)
-use crate::Keymap;
-use crate::LineLayout;
-use crate::Pixels;
+use crate::window::DEFAULT_WINDOW_SIZE;
 // lint: expect(module_cycle)
-use crate::PlatformInput;
-use crate::Point;
-use crate::Priority;
-use crate::RenderGlyphParams;
-use crate::RenderImageParams;
-use crate::RenderSvgParams;
+use crate::window::DispatchEventResult;
 // lint: expect(module_cycle)
-use crate::Scene;
-use crate::SharedString;
-use crate::Size;
+use crate::window::FocusId;
 // lint: expect(module_cycle)
-use crate::Window;
+use crate::window::Window;
 // lint: expect(module_cycle)
-use crate::WindowControlArea;
-use crate::point;
-use crate::px;
+use crate::window::WindowControlArea;
 
 mod app_menu;
 mod keystroke;

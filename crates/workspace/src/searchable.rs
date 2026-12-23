@@ -16,8 +16,8 @@ use gpui::Window;
 use language::Capability;
 use project::search::SearchQuery;
 
-use crate::ItemHandle;
 use crate::item::Item;
+use crate::item::ItemHandle;
 use crate::item::WeakItemHandle;
 
 /// A search result list with its match type erased, so the search bar can hold

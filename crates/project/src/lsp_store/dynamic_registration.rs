@@ -18,13 +18,13 @@ use serde::de::DeserializeOwned;
 
 use crate::lsp_store::LanguageServerState;
 use crate::lsp_store::LspStore;
-use crate::lsp_store::RenamePathsWatchedForServer;
 use crate::lsp_store::capabilities::CapabilityRegistrations;
 use crate::lsp_store::capabilities::DynamicRegistrations;
 use crate::lsp_store::capabilities::DynamicTextDocumentRegistration;
 use crate::lsp_store::capabilities::RegistrationSource;
-use crate::lsp_store::completion_trigger_characters_for_buffer;
-use crate::lsp_store::lsp_workspace_diagnostics_refresh;
+use crate::lsp_store::capabilities::completion_trigger_characters_for_buffer;
+use crate::lsp_store::diagnostics::lsp_workspace_diagnostics_refresh;
+use crate::lsp_store::file_watchers::RenamePathsWatchedForServer;
 
 #[derive(Debug, Clone, Copy)]
 struct CapabilityRegistrationChange {

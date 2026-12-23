@@ -14,9 +14,9 @@ use workspace::ItemHandle;
 use workspace::StatusItemView;
 use workspace::Workspace;
 
-use crate::ImageView;
 use crate::image_item::ImageFormat;
 use crate::image_item::ImageMetadata;
+use crate::image_view::ImageView;
 
 pub struct ImageInfo {
     metadata: Option<ImageMetadata>,

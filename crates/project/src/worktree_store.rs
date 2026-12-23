@@ -34,8 +34,8 @@ use worktree::UpdatedEntriesSet;
 use worktree::UpdatedGitRepositoriesSet;
 use worktree::Worktree;
 
-use crate::ProjectPath;
 use crate::library::library_root;
+use crate::project_path::ProjectPath;
 
 #[derive(Clone)]
 pub(crate) struct WorktreeIdCounter(Arc<AtomicU64>);

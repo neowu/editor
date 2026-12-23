@@ -10,14 +10,11 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::LazyLock;
 
-use actions::markdown::Copy;
-use actions::markdown::CopyAsMarkdown;
-use builder::CheckboxToggleCallback;
-use builder::MarkdownElementBuilder;
-use builder::MarkdownHighlights;
-use builder::MetadataCellStyle;
+use builder::HighlightRuns;
+use element::MarkdownEventIndex;
+use element::RenderBlock;
+use element::Selection;
 use gpui::AnyElement;
 use gpui::App;
 use gpui::AppContext as _;
@@ -77,14 +74,8 @@ use parser::parse_markdown_with_options;
 use pulldown_cmark::Alignment;
 use pulldown_cmark::BlockQuoteKind;
 use rendered_text::RenderedFootnoteRef;
-use rendered_text::RenderedLine;
-use rendered_text::RenderedLineElement;
 use rendered_text::RenderedLink;
-use rendered_text::RenderedMarkdown;
 use rendered_text::RenderedText;
-use rendered_text::SourceMapping;
-use rendered_text::rendered_index_for_source_index;
-use rendered_text::source_range_for_rendered;
 use rope::OffsetUtf16;
 use rope::Rope;
 use rustc_hash::FxHashMap;
@@ -101,7 +92,6 @@ use ui::utils::ensure_highlight_contrast;
 use ui::utils::merge_highlight_backgrounds;
 
 use crate::parser::CodeBlockKind;
-use crate::parser::CodeBlockMetadata;
 
 mod builder;
 mod element;
@@ -112,9 +102,10 @@ mod selection;
 mod style;
 mod text;
 
-pub(crate) use builder::AnyDiv;
+pub use element::CodeBlock;
 pub use element::MarkdownElement;
 pub use element::MarkdownListState;
+pub use parser::MarkdownOptions;
 pub use style::BlockQuoteKindColors;
 pub use style::HeadingLevelStyles;
 pub use style::MarkdownStyle;
@@ -147,48 +138,6 @@ pub struct Markdown {
     active_search_highlight: Option<usize>,
     /// The text as last painted, for copying; none while the element is virtualized.
     painted_text: Option<Rc<RefCell<RenderedText>>>,
-}
-
-/// Attached by the element's paint.
-pub(crate) static ACTIONS: LazyLock<gpui::ActionTable<Markdown>> = LazyLock::new(|| {
-    let mut table = gpui::ActionTable::default();
-    table.add(|this: &mut Markdown, _: &Copy, window, cx| {
-        let text = this.painted_text.as_ref().map(|text| text.borrow().clone());
-        this.copy(text.as_ref(), window, cx);
-    });
-    table.add(|this: &mut Markdown, _: &CopyAsMarkdown, window, cx| this.copy_as_markdown(window, cx));
-    table
-});
-
-#[derive(Clone, Copy, Default)]
-pub struct MarkdownOptions {
-    pub parse_heading_slugs: bool,
-    pub render_metadata_blocks: bool,
-}
-
-/// A fenced, closed code block, handed to [`MarkdownElement::render_code_block_with`].
-pub struct CodeBlock<'a> {
-    /// Source offset of the block's opening fence; stable across renders while
-    /// the block itself is unchanged.
-    pub source_offset: usize,
-    pub kind: &'a CodeBlockKind,
-    /// The block's contents, without the trailing newline.
-    pub contents: &'a str,
-}
-
-impl<'a> CodeBlock<'a> {
-    fn new(
-        source_offset: usize,
-        kind: &'a CodeBlockKind,
-        metadata: &CodeBlockMetadata,
-        source: &'a str,
-    ) -> Option<Self> {
-        metadata.is_fenced_closed.then(|| Self {
-            source_offset,
-            kind,
-            contents: source[metadata.content_range.clone()].trim_end_matches('\n'),
-        })
-    }
 }
 
 enum EscapeAction {
@@ -683,78 +632,8 @@ impl Focusable for Markdown {
     }
 }
 
-#[derive(Debug, Default, Clone)]
-enum SelectMode {
-    #[default]
-    Character,
-    Word(Range<usize>),
-    Line(Range<usize>),
-    All,
-}
-
 fn context_menu_source_range(selection: &Range<usize>, clicked_source_index: usize) -> Range<usize> {
     if selection.end > selection.start { selection.clone() } else { clicked_source_index..clicked_source_index }
-}
-
-#[derive(Clone, Default)]
-struct Selection {
-    start: usize,
-    end: usize,
-    reversed: bool,
-    pending: bool,
-    mode: SelectMode,
-}
-
-impl Selection {
-    fn set_head(&mut self, head: usize, rendered_text: &RenderedText) {
-        match &self.mode {
-            SelectMode::Character => {
-                if head < self.tail() {
-                    if !self.reversed {
-                        self.end = self.start;
-                        self.reversed = true;
-                    }
-                    self.start = head;
-                } else {
-                    if self.reversed {
-                        self.start = self.end;
-                        self.reversed = false;
-                    }
-                    self.end = head;
-                }
-            }
-            SelectMode::Word(original_range) | SelectMode::Line(original_range) => {
-                let head_range = if matches!(self.mode, SelectMode::Word(_)) {
-                    rendered_text.surrounding_word_range(head)
-                } else {
-                    rendered_text.surrounding_line_range(head)
-                };
-
-                if head < original_range.start {
-                    self.start = head_range.start;
-                    self.end = original_range.end;
-                    self.reversed = true;
-                } else if head >= original_range.end {
-                    self.start = original_range.start;
-                    self.end = head_range.end;
-                    self.reversed = false;
-                } else {
-                    self.start = original_range.start;
-                    self.end = original_range.end;
-                    self.reversed = false;
-                }
-            }
-            SelectMode::All => {
-                self.start = 0;
-                self.end = rendered_text.select_all_end();
-                self.reversed = false;
-            }
-        }
-    }
-
-    const fn tail(&self) -> usize {
-        if self.reversed { self.end } else { self.start }
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -771,20 +650,6 @@ pub struct ParsedMarkdown {
     link_definition_spans: Arc<[Range<usize>]>,
     fallback_code_block_language: Option<Arc<Language>>,
     code_block_highlights: Arc<CodeBlockHighlights>,
-}
-
-/// A top-level block of the parse: the unit that virtualized rendering lays
-/// out, measures and caches.
-#[derive(Clone, Debug, PartialEq)]
-struct RenderBlock {
-    pub(crate) events: Range<usize>,
-    pub(crate) source_range: Range<usize>,
-    /// Hash of everything the block's rendering depends on besides its source
-    /// offsets, so a reparse can tell which blocks changed.
-    hash: u64,
-    /// Whether a footnote definition precedes the block, so the footnote
-    /// separator was already drawn.
-    after_footnote_definition: bool,
 }
 
 /// Splits the events at each root block start. Events outside root blocks join
@@ -827,11 +692,6 @@ fn render_blocks(source: &str, events: &[(Range<usize>, MarkdownEvent)]) -> Vec<
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct MarkdownEventIndex(usize);
-
-/// The highlight runs of a piece of code block text, relative to its start.
-type HighlightRuns = Vec<(Range<usize>, language::HighlightId)>;
 type CodeBlockHighlights = FxHashMap<MarkdownEventIndex, HighlightRuns>;
 
 impl ParsedMarkdown {

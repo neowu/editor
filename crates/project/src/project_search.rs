@@ -43,8 +43,8 @@ use worktree::Worktree;
 use worktree::WorktreeSettings;
 
 use crate::ProjectItem as _;
-use crate::ProjectPath;
 use crate::buffer_store::BufferStore;
+use crate::project_path::ProjectPath;
 use crate::search::SearchQuery;
 use crate::search::SearchResult;
 use crate::worktree_store::WorktreeStore;

@@ -3,12 +3,12 @@ use std::borrow::Cow;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::PartialResultParams;
-use crate::StaticRegistrationOptions;
-use crate::TextDocumentIdentifier;
-use crate::TextDocumentRegistrationOptions;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
+use crate::base::TextDocumentIdentifier;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::StaticRegistrationOptions;
+use crate::registration::TextDocumentRegistrationOptions;
+use crate::registration::WorkDoneProgressOptions;
 /// Not fixed: clients can specify additional token types via their capabilities.
 #[derive(Debug, Eq, PartialEq, Hash, PartialOrd, Clone, Deserialize, Serialize)]
 pub struct SemanticTokenType(Cow<'static, str>);

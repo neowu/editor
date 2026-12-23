@@ -10,22 +10,22 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::Action;
-use crate::ActionRegistry;
-use crate::App;
-use crate::DispatchActionTable;
+use crate::action::Action;
+use crate::action::ActionRegistry;
+use crate::action_table::DispatchActionTable;
+use crate::app::App;
+use crate::app::EntityId;
+use crate::interactive::ModifiersChangedEvent;
+use crate::keymap::KeyBinding;
+use crate::keymap::KeyContext;
+use crate::keymap::Keymap;
+use crate::platform::Keystroke;
 // lint: expect(module_cycle)
-use crate::DispatchPhase;
-use crate::EntityId;
+use crate::window::DispatchPhase;
 // lint: expect(module_cycle)
-use crate::FocusId;
-use crate::KeyBinding;
-use crate::KeyContext;
-use crate::Keymap;
-use crate::Keystroke;
-use crate::ModifiersChangedEvent;
+use crate::window::FocusId;
 // lint: expect(module_cycle)
-use crate::Window;
+use crate::window::Window;
 
 /// ID of a node within `DispatchTree`. Note that these are **not** stable between frames, and so a
 /// `DispatchNodeId` should only be used with the `DispatchTree` that provided it.

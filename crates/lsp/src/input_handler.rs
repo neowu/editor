@@ -17,13 +17,11 @@ use log::warn;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
-use crate::AnyResponse;
-use crate::CONTENT_LEN_HEADER;
-use crate::IoHandler;
-use crate::IoKind;
-use crate::NotificationOrRequest;
-use crate::RequestId;
-use crate::ResponseHandler;
+use crate::message::AnyResponse;
+use crate::message::CONTENT_LEN_HEADER;
+use crate::message::NotificationOrRequest;
+use crate::message::RequestId;
+use crate::message::ResponseError;
 
 const HEADER_DELIMITER: &[u8; 4] = b"\r\n\r\n";
 
@@ -130,6 +128,18 @@ impl LspStdoutHandler {
             }
         }
     }
+}
+
+pub(crate) type ResponseHandler = Box<dyn Send + FnOnce(Result<String, ResponseError>) -> Task<()>>;
+
+pub(crate) type IoHandler = Box<dyn Send + FnMut(IoKind, &str)>;
+
+/// Kind of language server stdio given to an IO handler.
+#[derive(Debug, Clone, Copy)]
+pub enum IoKind {
+    StdOut,
+    StdIn,
+    StdErr,
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ use ui::h_flex;
 use ui::v_flex;
 
 // lint: expect(module_cycle)
-use crate::Item;
+use crate::item::Item;
 
 /// A view to display when a certain buffer/image/other item fails to open.
 #[derive(Debug)]

@@ -7,31 +7,31 @@ use exception::Exception;
 use smallvec::SmallVec;
 
 // lint: expect(module_cycle)
-use crate::App;
-use crate::Bounds;
-use crate::Half as _;
-use crate::Hsla;
-use crate::LineLayout;
-use crate::Pixels;
-use crate::Point;
-use crate::SharedString;
+use crate::app::App;
+use crate::color::Hsla;
+use crate::color::black;
+use crate::geometry::Bounds;
+use crate::geometry::Half as _;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::point;
+use crate::geometry::px;
+use crate::geometry::size;
+use crate::shared_string::SharedString;
 // lint: expect(module_cycle)
-use crate::StrikethroughStyle;
+use crate::style::StrikethroughStyle;
 // lint: expect(module_cycle)
-use crate::TextAlign;
+use crate::style::TextAlign;
 // lint: expect(module_cycle)
-use crate::UnderlineStyle;
+use crate::style::UnderlineStyle;
+use crate::text_system::line_layout::LineLayout;
+use crate::text_system::line_layout::WrapBoundary;
+use crate::text_system::line_layout::WrappedLineLayout;
+use crate::text_system::underline_y_offset;
 // lint: expect(module_cycle)
-use crate::Window;
-use crate::WrapBoundary;
-use crate::WrappedLineLayout;
-use crate::black;
+use crate::window::Window;
 // lint: expect(module_cycle)
-use crate::fill;
-use crate::point;
-use crate::px;
-use crate::size;
-use crate::underline_y_offset;
+use crate::window::fill;
 
 /// Set the text decoration for a run of text.
 #[derive(Debug, Clone)]

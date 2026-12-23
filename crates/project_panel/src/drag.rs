@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use exception::Exception;
+use exception::exception;
 use fs::IoException;
 use gpui::Context;
 use gpui::CursorStyle;
@@ -24,7 +25,6 @@ use worktree::Worktree;
 
 use super::FoldedDirectoryDragTarget;
 use super::ProjectPanel;
-use super::explain_move_error;
 use crate::undo::Change;
 use crate::undo::project_path_display;
 
@@ -386,5 +386,34 @@ impl ProjectPanel {
                 .detach();
             }
         }
+    }
+}
+
+fn explain_move_error(error: IoException, names: Option<&(String, String)>) -> Exception {
+    match (error, names) {
+        (IoException::AlreadyExists(error), Some((from, to))) => {
+            exception!(source = error, "Failed to move `{from}` to `{to}`. A file or folder already exists there.")
+        }
+        (error, _) => error.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use exception::exception;
+    use fs::IoException;
+
+    use super::explain_move_error;
+
+    #[test]
+    fn explain_move_error_names_the_paths_of_a_collision() {
+        let names = ("a".to_owned(), "b".to_owned());
+        let exists = || IoException::AlreadyExists(exception!("exists"));
+        assert_eq!(
+            explain_move_error(exists(), Some(&names)).message,
+            "Failed to move `a` to `b`. A file or folder already exists there."
+        );
+        assert_eq!(explain_move_error(exists(), None).message, "exists");
+        assert_eq!(explain_move_error(IoException::NotFound(exception!("missing")), Some(&names)).message, "missing");
     }
 }

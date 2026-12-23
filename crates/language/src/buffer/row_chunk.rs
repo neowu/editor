@@ -13,7 +13,7 @@ use rustc_hash::FxHashMap;
 use text::Anchor;
 use util::range::RangeExt as _;
 
-use crate::BufferRow;
+use crate::buffer::BufferRow;
 
 pub type RowChunkId = usize;
 

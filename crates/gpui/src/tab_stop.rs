@@ -2,8 +2,8 @@ use std::fmt::Debug;
 
 use rustc_hash::FxHashMap;
 
-use crate::FocusHandle;
-use crate::FocusId;
+use crate::window::FocusHandle;
+use crate::window::FocusId;
 
 /// Every focusable element is inserted each frame but the order is only needed on tab, so inserts
 /// append and the nodes are sorted lazily on first use after an insertion.
@@ -156,8 +156,8 @@ mod tests {
 
     use crate::FocusHandle;
     use crate::FocusId;
-    use crate::FocusMap;
-    use crate::TabStopMap;
+    use crate::tab_stop::TabStopMap;
+    use crate::window::FocusMap;
 
     #[test]
     fn tab_handles() {

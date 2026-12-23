@@ -26,8 +26,8 @@ use time::OffsetDateTime;
 
 use self::model::SerializedWorkspace;
 use self::model::SessionWorkspace;
-use crate::PathList;
 use crate::Workspace;
+use crate::persistence::path_list::PathList;
 
 pub(crate) mod model;
 pub(crate) mod path_list;

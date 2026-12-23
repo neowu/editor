@@ -15,7 +15,6 @@ pub use pulldown_cmark::TagEnd as MarkdownTagEnd;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
-use crate::MarkdownOptions;
 use crate::path_range::PathWithRange;
 
 const PARSE_OPTIONS: Options = Options::ENABLE_TABLES
@@ -844,6 +843,12 @@ fn generate_heading_slug(text: &str) -> String {
             }
         })
         .collect()
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct MarkdownOptions {
+    pub parse_heading_slugs: bool,
+    pub render_metadata_blocks: bool,
 }
 
 #[cfg(test)]

@@ -13,13 +13,13 @@ use gpui::Styled;
 use gpui::Window;
 use icons::SvgIcon;
 
-use crate::Color;
-use crate::Icon;
-use crate::IconSize;
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::LabelSize;
-use crate::h_flex;
+use crate::components::icon::Icon;
+use crate::components::icon::IconSize;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::label::LabelSize;
+use crate::components::stack::h_flex;
+use crate::styles::Color;
 
 /// Chips provide a container for an informative label.
 #[derive(IntoElement)]

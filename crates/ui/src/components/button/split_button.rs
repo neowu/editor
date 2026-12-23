@@ -10,10 +10,10 @@ use gpui::div;
 use gpui::hsla;
 use gpui::px;
 
-use super::ButtonLike;
-use crate::Divider;
-use crate::ElevationIndex;
-use crate::h_flex;
+use super::button_like::ButtonLike;
+use crate::components::divider::Divider;
+use crate::components::stack::h_flex;
+use crate::styles::ElevationIndex;
 
 /// A primary [`ButtonLike`] action on the left and any element (typically a dropdown trigger) on
 /// the right, separated by a divider.

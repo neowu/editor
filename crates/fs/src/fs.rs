@@ -48,6 +48,11 @@ use trash::RestoreException;
 
 mod fs_watcher;
 mod fsevents;
+mod path_event;
+
+pub use fs_watcher::Watcher;
+pub use path_event::PathEvent;
+pub use path_event::PathEventKind;
 
 /// Returned where callers handle a missing or an existing path instead of reporting it.
 #[derive(Debug, Clone)]
@@ -93,31 +98,6 @@ impl From<IoException> for Exception {
 impl From<Exception> for IoException {
     fn from(exception: Exception) -> Self {
         Self::Other(exception)
-    }
-}
-
-pub trait Watcher: Send + Sync {
-    fn add(&self, path: &Path) -> Result<(), Exception>;
-    fn remove(&self, path: &Path) -> Result<(), Exception>;
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum PathEventKind {
-    Removed,
-    Created,
-    Changed,
-    Rescan,
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct PathEvent {
-    pub path: PathBuf,
-    pub kind: Option<PathEventKind>,
-}
-
-impl From<PathEvent> for PathBuf {
-    fn from(event: PathEvent) -> Self {
-        event.path
     }
 }
 

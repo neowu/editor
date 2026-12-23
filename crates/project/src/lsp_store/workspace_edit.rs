@@ -29,7 +29,7 @@ use text::Transaction;
 use super::LocalLspStore;
 use super::LspStore;
 use super::LspStoreEvent;
-use crate::ProjectTransaction;
+use crate::buffer_store::ProjectTransaction;
 
 /// Where each replacement's new text starts once all are applied. `edits` are sorted, disjoint
 /// ranges with the length of their new text.

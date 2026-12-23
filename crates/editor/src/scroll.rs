@@ -21,24 +21,26 @@ use multi_buffer::ToPoint as _;
 use sum_tree::Bias;
 use ui::scrollbars::ScrollbarAutoHide;
 
-use crate::DisplayPoint;
-use crate::DisplayRow;
 use crate::Editor;
 use crate::EditorEvent;
 use crate::EditorMode;
 use crate::RowExt as _;
 use crate::SelectionEffects;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
 use crate::display_map::DisplaySnapshot;
 use crate::display_map::ToDisplayPoint as _;
 use crate::hover_popover::hide_hover;
 
 mod actions;
 mod autoscroll;
-pub(crate) mod scroll_amount;
+mod scroll_amount;
 
 pub use autoscroll::Autoscroll;
 pub use autoscroll::AutoscrollStrategy;
 pub(crate) use scroll_amount::ScrollAmount;
+
+const SCROLL_CENTER_TOP_BOTTOM_DEBOUNCE_TIMEOUT: Duration = Duration::from_secs(1);
 
 const SCROLLBAR_SHOW_INTERVAL: Duration = Duration::from_secs(1);
 /// Ease-out cubic is ~95% there at 63% of its duration; scale so it matches `motion::NAVIGATION`.
@@ -746,6 +748,24 @@ impl Editor {
                 }
             });
         });
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) enum NextScrollCursorCenterTopBottom {
+    #[default]
+    Center,
+    Top,
+    Bottom,
+}
+
+impl NextScrollCursorCenterTopBottom {
+    const fn next(self) -> Self {
+        match self {
+            Self::Center => Self::Top,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Center,
+        }
     }
 }
 

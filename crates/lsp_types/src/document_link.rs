@@ -2,12 +2,12 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::PartialResultParams;
-use crate::Range;
-use crate::TextDocumentIdentifier;
-use crate::Uri;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::TextDocumentIdentifier;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::WorkDoneProgressOptions;
+use crate::uri::Uri;
 
 #[derive(Debug, Eq, PartialEq, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

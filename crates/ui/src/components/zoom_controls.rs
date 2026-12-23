@@ -12,16 +12,16 @@ use gpui::RenderOnce;
 use gpui::Styled as _;
 use gpui::Window;
 
-use crate::Button;
-use crate::ButtonCommon as _;
-use crate::Clickable as _;
-use crate::Disableable as _;
-use crate::FixedWidth as _;
-use crate::IconButton;
-use crate::LabelSize;
-use crate::Tooltip;
-use crate::h_flex;
+use crate::components::button::Button;
+use crate::components::button::ButtonCommon as _;
+use crate::components::button::IconButton;
+use crate::components::label::LabelSize;
+use crate::components::stack::h_flex;
+use crate::components::tooltip::Tooltip;
 use crate::styles::rems_from_px;
+use crate::traits::clickable::Clickable as _;
+use crate::traits::disableable::Disableable as _;
+use crate::traits::fixed::FixedWidth as _;
 
 /// Scales the zoom buttons step through; the first and last are the limits.
 const ZOOM_STEPS: [f32; 8] = [0.1, 0.25, 0.5, 1., 2., 4., 8., 16.];

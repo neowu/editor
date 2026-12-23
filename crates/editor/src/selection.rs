@@ -1,4 +1,9 @@
+use std::any;
+use std::fmt;
+use std::fmt::Debug;
+use std::fmt::Formatter;
 use std::slice;
+use std::sync::Arc;
 
 use actions::editor::AddSelectionAbove;
 use actions::editor::AddSelectionBelow;
@@ -34,52 +39,45 @@ use multi_buffer::MultiBufferSnapshot;
 use multi_buffer::ToOffset as _;
 use multi_buffer::ToPoint as _;
 use sum_tree::Bias;
+use text::OffsetRangeExt as _;
+use util::range::RangeExt as _;
 
-use super::AddSelectionsGroup;
-use super::AddSelectionsState;
 use super::AhoCorasick;
 use super::AhoCorasickBuilder;
-use super::Autoscroll;
-use super::BlinkManager;
 use super::BuildError;
 use super::CharKind;
 use super::CharScopeContext;
-use super::CodeContextMenu;
 use super::ColumnarMode;
-use super::ColumnarSelectionState;
 use super::Context;
-use super::DeferredSelectionEffectsState;
-use super::DisplayPoint;
-use super::DisplayRow;
-use super::DisplaySnapshot;
 use super::Editor;
 use super::EditorEvent;
 use super::FxHashMap;
 use super::FxHashSet;
 use super::MultiBufferRow;
-use super::MutableSelectionsCollection;
-use super::OffsetRangeExt as _;
 use super::Ordering;
 use super::Pixels;
 use super::Point;
 use super::Range;
-use super::RangeExt as _;
 use super::SelectMode;
-use super::SelectNextState;
 use super::SelectPhase;
 use super::SelectSearchOptions;
-use super::SelectSyntaxNodeScrollBehavior;
 use super::Selection;
 use super::SelectionEffects;
 use super::SelectionExt as _;
 use super::SelectionGoal;
-use super::SelectionHistoryEntry;
-use super::SelectionHistoryMode;
-use super::ToDisplayPoint as _;
 use super::Window;
+use super::blink_manager::BlinkManager;
 use super::cmp;
-use super::hide_hover;
-use super::refresh_linked_ranges;
+use super::code_context_menus::CodeContextMenu;
+use super::display_map::DisplayPoint;
+use super::display_map::DisplayRow;
+use super::display_map::DisplaySnapshot;
+use super::display_map::ToDisplayPoint as _;
+use super::hover_popover::hide_hover;
+use super::linked_editing_ranges::refresh_linked_ranges;
+use super::scroll::Autoscroll;
+use super::selections_collection::MutableSelectionsCollection;
+use crate::SelectSyntaxNodeHistoryState;
 use crate::columnar_selection::ColumnarSelectionRows;
 
 /// From a caret whole-word matching is always on; from a selection the configured option applies.
@@ -1124,6 +1122,7 @@ impl Editor {
         self.select_syntax_node_history.try_clear();
         // lint: expect(module_cycle)
         self.invalidate_autoclose_regions(&selection_anchors, buffer);
+        // lint: expect(module_cycle)
         self.snippet_stack.invalidate(&selection_anchors, &self.selections.newest_anchor().head(), buffer);
         // lint: expect(module_cycle)
         self.take_rename(false, window, cx);
@@ -2067,4 +2066,88 @@ impl Editor {
             s.select(new_selections);
         });
     }
+}
+
+pub(crate) enum ColumnarSelectionState {
+    FromMouse { selection_tail: Anchor, display_point: Option<DisplayPoint> },
+    FromSelection { selection_tail: Anchor },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SelectionHistoryEntry {
+    pub(crate) selections: Arc<[Selection<Anchor>]>,
+    select_next_state: Option<SelectNextState>,
+    select_prev_state: Option<SelectNextState>,
+    add_selections_state: Option<AddSelectionsState>,
+}
+
+#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
+pub(crate) enum SelectionHistoryMode {
+    #[default]
+    Normal,
+    Undoing,
+    Redoing,
+    Skipping,
+}
+
+pub(crate) struct DeferredSelectionEffectsState {
+    changed: bool,
+    effects: SelectionEffects,
+    old_cursor_position: Anchor,
+    history_entry: SelectionHistoryEntry,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AddSelectionsState {
+    groups: Vec<AddSelectionsGroup>,
+    skip_soft_wrap: bool,
+}
+
+#[derive(Clone, Debug)]
+struct AddSelectionsGroup {
+    above: bool,
+    stack: Vec<usize>,
+    goal_source: Option<Range<Anchor>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SelectNextState {
+    query: AhoCorasick,
+    wordwise: bool,
+    done: bool,
+}
+
+impl Debug for SelectNextState {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct(any::type_name::<Self>()).field("wordwise", &self.wordwise).field("done", &self.done).finish()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SelectSyntaxNodeHistory {
+    stack: Vec<SelectSyntaxNodeHistoryState>,
+    // disable temporarily to allow changing selections without losing the stack
+    disable_clearing: bool,
+}
+
+impl SelectSyntaxNodeHistory {
+    fn try_clear(&mut self) {
+        if !self.disable_clearing {
+            self.stack.clear();
+        }
+    }
+
+    fn push(&mut self, selection: SelectSyntaxNodeHistoryState) {
+        self.stack.push(selection);
+    }
+
+    fn pop(&mut self) -> Option<SelectSyntaxNodeHistoryState> {
+        self.stack.pop()
+    }
+}
+
+pub(crate) enum SelectSyntaxNodeScrollBehavior {
+    CursorTop,
+    FitSelection,
+    CursorBottom,
 }

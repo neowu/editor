@@ -20,21 +20,13 @@ use super::AnyElement;
 use super::Arc;
 use super::Cell;
 use super::Checkbox;
-use super::HighlightRuns;
 use super::Hsla;
 use super::Language;
 use super::Length;
 use super::Range;
 use super::Rc;
-use super::RenderedFootnoteRef;
-use super::RenderedLine;
-use super::RenderedLineElement;
-use super::RenderedLink;
-use super::RenderedMarkdown;
-use super::RenderedText;
 use super::SharedString;
 use super::SmallVec;
-use super::SourceMapping;
 use super::StyleRefinement;
 use super::StyledText;
 use super::SyntaxTheme;
@@ -45,9 +37,16 @@ use super::TextStyleRefinement;
 use super::ensure_highlight_contrast;
 use super::mem;
 use super::merge_highlight_backgrounds;
-use super::rendered_index_for_source_index;
+use super::rendered_text::RenderedFootnoteRef;
+use super::rendered_text::RenderedLine;
+use super::rendered_text::RenderedLineElement;
+use super::rendered_text::RenderedLink;
+use super::rendered_text::RenderedMarkdown;
+use super::rendered_text::RenderedText;
+use super::rendered_text::SourceMapping;
 use super::rendered_text::push_source_mappings;
-use super::source_range_for_rendered;
+use super::rendered_text::rendered_index_for_source_index;
+use super::rendered_text::source_range_for_rendered;
 
 #[derive(Clone, Copy)]
 pub(crate) struct MetadataCellStyle {
@@ -655,3 +654,6 @@ impl TableState {
         self.alignments.get(self.col_index).copied()
     }
 }
+
+/// The highlight runs of a piece of code block text, relative to its start.
+pub(crate) type HighlightRuns = Vec<(Range<usize>, language::HighlightId)>;

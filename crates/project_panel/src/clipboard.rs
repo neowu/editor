@@ -31,7 +31,6 @@ use worktree::ProjectEntryId;
 use worktree::Worktree;
 
 use super::ClipboardEntry;
-use super::EntryTransferOperation;
 use super::ProjectPanel;
 use crate::undo::Change;
 
@@ -437,4 +436,10 @@ impl ProjectPanel {
         }
         self.external_paths_from_system_clipboard(cx).is_some()
     }
+}
+
+#[derive(Clone, Copy)]
+enum EntryTransferOperation {
+    Copy,
+    Move,
 }

@@ -14,8 +14,8 @@ use rope::Point;
 use rustc_hash::FxHashSet;
 use text::LineIndent;
 
-use crate::DisplaySnapshot;
 use crate::Editor;
+use crate::display_map::DisplaySnapshot;
 
 struct ActiveIndentedRange {
     row_range: Range<MultiBufferRow>,

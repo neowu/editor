@@ -35,62 +35,59 @@ use rustc_hash::FxHashSet;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 
-use crate::Action;
-use crate::ActionData;
-use crate::ActionRegistry;
 use crate::Any;
+use crate::action::Action;
+use crate::action::ActionData;
+use crate::action::ActionRegistry;
+use crate::arena::Arena;
+use crate::arena::ArenaBox;
+use crate::assets::RenderImage;
 // lint: expect(module_cycle)
-use crate::AnyView;
+use crate::element::Render;
+use crate::executor::BackgroundExecutor;
+use crate::executor::ForegroundExecutor;
+use crate::executor::Task;
+use crate::geometry::Bounds;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::global::Global;
+use crate::keymap::KeyBinding;
+use crate::keymap::Keymap;
+use crate::platform::ClipboardItem;
+use crate::platform::CursorStyle;
+use crate::platform::DisplayId;
+use crate::platform::Keystroke;
+use crate::platform::Menu;
+use crate::platform::MenuItem;
+use crate::platform::PathPromptOptions;
+use crate::platform::Platform;
+use crate::platform::PlatformDisplay;
+use crate::platform::WindowAppearance;
+use crate::platform::init_app_menus;
+use crate::subscription::SingleSubscriberSet;
+use crate::subscription::SubscriberSet;
+use crate::subscription::Subscription;
+use crate::svg_renderer::SvgRenderer;
 // lint: expect(module_cycle)
-use crate::AnyWindowHandle;
-use crate::AppContext;
-use crate::Arena;
-use crate::ArenaBox;
-use crate::BackgroundExecutor;
-use crate::Bounds;
-use crate::ClipboardItem;
-use crate::CursorStyle;
-use crate::DisplayId;
-use crate::EventEmitter;
+use crate::taffy::LayoutId;
+use crate::text_system::TextSystem;
+use crate::util::TypeIdHashBuilder;
 // lint: expect(module_cycle)
-use crate::FocusHandle;
+use crate::view::AnyView;
 // lint: expect(module_cycle)
-use crate::FocusMap;
-use crate::ForegroundExecutor;
-use crate::Global;
-use crate::KeyBinding;
-use crate::Keymap;
-use crate::Keystroke;
+use crate::window::AnyWindowHandle;
 // lint: expect(module_cycle)
-use crate::LayoutId;
-use crate::Menu;
-use crate::MenuItem;
-use crate::PathPromptOptions;
-use crate::Pixels;
-use crate::Platform;
-use crate::PlatformDisplay;
-use crate::Point;
+use crate::window::FocusHandle;
 // lint: expect(module_cycle)
-use crate::Render;
-use crate::RenderImage;
-use crate::Reservation;
-use crate::SingleSubscriberSet;
-use crate::SubscriberSet;
-use crate::Subscription;
-use crate::SvgRenderer;
-use crate::Task;
-use crate::TextSystem;
-use crate::TypeIdHashBuilder;
+use crate::window::FocusMap;
 // lint: expect(module_cycle)
-use crate::Window;
-use crate::WindowAppearance;
+use crate::window::Window;
 // lint: expect(module_cycle)
-use crate::WindowHandle;
+use crate::window::WindowHandle;
 // lint: expect(module_cycle)
-use crate::WindowId;
+use crate::window::WindowId;
 // lint: expect(module_cycle)
-use crate::WindowInvalidator;
-use crate::init_app_menus;
+use crate::window::WindowInvalidator;
 
 mod async_context;
 mod context;
@@ -1716,3 +1713,110 @@ impl<T: 'static> DerefMut for GpuiBorrow<'_, T> {
         &mut self.guard.0
     }
 }
+
+/// The context trait, allows the different contexts in GPUI to be used
+/// interchangeably for certain operations.
+pub trait AppContext {
+    /// Create a new entity in the app context.
+    #[expect(
+        clippy::wrong_self_convention,
+        clippy::new_ret_no_self,
+        reason = "`App::new` is an ubiquitous function for creating entities"
+    )]
+    fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T>;
+
+    /// Reserve a slot for a entity to be inserted later.
+    /// The returned [Reservation] allows you to obtain the [EntityId] for the future entity.
+    fn reserve_entity<T: 'static>(&mut self) -> Reservation<T>;
+
+    /// Insert an entity based on a [Reservation] from [`reserve_entity`](Self::reserve_entity).
+    fn insert_entity<T: 'static>(
+        &mut self,
+        reservation: Reservation<T>,
+        build_entity: impl FnOnce(&mut Context<T>) -> T,
+    ) -> Entity<T>;
+
+    /// Update a entity in the app context.
+    fn update_entity<T, R>(&mut self, handle: &Entity<T>, update: impl FnOnce(&mut T, &mut Context<T>) -> R) -> R
+    where
+        T: 'static;
+
+    /// Update a entity in the app context.
+    fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> GpuiBorrow<'a, T>
+    where
+        T: 'static;
+
+    /// Read a entity from the app context.
+    fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
+    where
+        T: 'static;
+
+    /// Update a window for the given handle.
+    // lint: expect(module_cycle)
+    fn update_window<T, F>(&mut self, window: AnyWindowHandle, f: F) -> Result<T, Exception>
+    where
+        // lint: expect(module_cycle)
+        F: FnOnce(AnyView, &mut Window, &mut App) -> T;
+
+    /// Run `f` against the most recently rendered window that referenced the entity, if still
+    /// available.
+    // lint: expect(module_cycle)
+    fn with_window<R>(&mut self, entity_id: EntityId, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R>;
+
+    /// Read a window off of the application context.
+    fn read_window<T, R>(
+        &self,
+        // lint: expect(module_cycle)
+        window: &WindowHandle<T>,
+        read: impl FnOnce(Entity<T>, &App) -> R,
+    ) -> Result<R, Exception>
+    where
+        T: 'static;
+
+    /// Spawn a future on a background thread.
+    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
+    where
+        R: Send + 'static;
+
+    /// Read a global from this app context.
+    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
+    where
+        G: Global;
+}
+
+/// Returned by [Context::reserve_entity] to later be passed to [Context::insert_entity].
+/// Allows you to obtain the [EntityId] for a entity before it is created.
+pub struct Reservation<T>(Slot<T>);
+
+impl<T: 'static> Reservation<T> {
+    /// Returns the [EntityId] that will be associated with the entity once it is inserted.
+    pub fn entity_id(&self) -> EntityId {
+        self.0.entity_id()
+    }
+}
+
+/// This trait is used for the different visual contexts in GPUI that
+/// require a window to be present.
+pub trait VisualContext: AppContext {
+    /// The result type for window operations.
+    type Result<T>;
+
+    /// Update a view with the given callback.
+    fn update_window_entity<T: 'static, R>(
+        &mut self,
+        entity: &Entity<T>,
+        // lint: expect(module_cycle)
+        update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+    ) -> Self::Result<R>;
+
+    /// Create a new entity, with access to `Window`.
+    fn new_window_entity<T: 'static>(
+        &mut self,
+        // lint: expect(module_cycle)
+        build_entity: impl FnOnce(&mut Window, &mut Context<T>) -> T,
+    ) -> Self::Result<Entity<T>>;
+}
+
+/// A trait for tying together the types of a GPUI entity and the events it can
+/// emit.
+pub trait EventEmitter<E: Any>: 'static {}

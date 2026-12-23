@@ -3,8 +3,8 @@
 
 use super::db::MindmapDb;
 use super::db::MindmapNode;
-use crate::Options;
 use crate::diagrams::Rendered;
+use crate::options::Options;
 use crate::svg::builder::esc_text;
 use crate::svg::builder::label_svg;
 use crate::svg::builder::push_num;

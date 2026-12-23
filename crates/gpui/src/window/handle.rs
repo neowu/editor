@@ -13,14 +13,14 @@ use exception::Exception;
 use exception::exception;
 
 use super::Window;
+use crate::app::App;
+use crate::app::AppContext;
+use crate::app::Context;
+use crate::app::Entity;
 // lint: expect(module_cycle)
-use crate::AnyView;
-use crate::App;
-use crate::AppContext;
-use crate::Context;
-use crate::Entity;
+use crate::element::Render;
 // lint: expect(module_cycle)
-use crate::Render;
+use crate::view::AnyView;
 
 slotmap::new_key_type! {
     /// A unique identifier for a window.

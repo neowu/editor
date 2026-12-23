@@ -48,9 +48,9 @@ use ui::Tooltip;
 use ui::h_flex;
 
 use crate::Event;
-use crate::ModalLayer;
-use crate::Pane;
 use crate::Workspace;
+use crate::modal_layer::ModalLayer;
+use crate::pane::Pane;
 use crate::persistence::model::DockData;
 use crate::status_bar::StatusItemView;
 

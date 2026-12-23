@@ -14,15 +14,15 @@ use gpui::Focusable as _;
 use gpui::Window;
 
 use super::Event;
-use super::Pane;
 use super::Workspace;
-use super::WorkspaceMode;
 use super::pane;
+use super::pane::Pane;
 use crate::dock::Dock;
 use crate::item::ItemHandle;
 use crate::mode::is_dragged_terminal;
 use crate::pane_group::Member;
 use crate::pane_group::PaneAxis;
+use crate::workspace_mode::WorkspaceMode;
 
 impl Workspace {
     pub(super) fn add_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Pane> {
@@ -91,7 +91,7 @@ impl Workspace {
     }
 
     pub fn activate_pane_in_direction(&mut self, direction: SplitDirection, window: &mut Window, cx: &mut App) {
-        use ActivateInDirectionTarget as Target;
+        use crate::pane_management::ActivateInDirectionTarget as Target;
         enum Origin {
             LeftDock,
             RightDock,

@@ -3,10 +3,10 @@ use serde::Deserializer;
 use serde::Serialize;
 use serde::Serializer;
 
-use crate::PartialResultParams;
-use crate::StaticTextDocumentColorProviderOptions;
-use crate::TextDocumentIdentifier;
-use crate::WorkDoneProgressParams;
+use crate::base::TextDocumentIdentifier;
+use crate::color::StaticTextDocumentColorProviderOptions;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
 
 #[derive(Debug, Eq, PartialEq, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

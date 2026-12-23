@@ -21,9 +21,9 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 
 // lint: expect(module_cycle)
-use crate::PlatformDispatcher;
+use crate::platform::PlatformDispatcher;
 // lint: expect(module_cycle)
-use crate::RunnableVariant;
+use crate::platform::RunnableVariant;
 
 /// Task priority for background tasks, mapped to the platform's queue priorities.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

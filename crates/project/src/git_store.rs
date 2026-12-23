@@ -109,11 +109,11 @@ use worktree::Worktree;
 use worktree::WorktreeSettings;
 
 use crate::Project;
-use crate::ProjectEnvironment;
 use crate::ProjectItem as _;
-use crate::ProjectPath;
 use crate::buffer_store::BufferStore;
 use crate::buffer_store::BufferStoreEvent;
+use crate::environment::ProjectEnvironment;
+use crate::project_path::ProjectPath;
 use crate::worktree_store::WorktreeStore;
 use crate::worktree_store::WorktreeStoreEvent;
 use crate::worktree_store::repo_identity_path;

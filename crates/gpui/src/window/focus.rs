@@ -11,11 +11,11 @@ use parking_lot::RwLockUpgradableReadGuard;
 use slotmap::SlotMap;
 
 use super::Window;
-use crate::App;
-use crate::Entity;
-use crate::EventEmitter;
+use crate::app::App;
+use crate::app::Entity;
+use crate::app::EventEmitter;
 // lint: expect(module_cycle)
-use crate::Render;
+use crate::element::Render;
 use crate::util::atomic_incr_if_not_zero;
 
 slotmap::new_key_type! {

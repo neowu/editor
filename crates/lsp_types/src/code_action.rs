@@ -4,16 +4,16 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Command;
-use crate::Diagnostic;
-use crate::PartialResultParams;
-use crate::Range;
-use crate::ResolveSupport;
-use crate::TextDocumentIdentifier;
-use crate::WorkDoneProgressOptions;
-use crate::WorkDoneProgressParams;
-use crate::WorkspaceEdit;
+use crate::base::Range;
+use crate::base::ResolveSupport;
+use crate::base::TextDocumentIdentifier;
+use crate::command::Command;
+use crate::diagnostic::Diagnostic;
+use crate::edit::WorkspaceEdit;
 use crate::lsp_enum::lsp_enum;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::WorkDoneProgressOptions;
 
 #[derive(Debug, Eq, PartialEq, Clone, Deserialize, Serialize)]
 #[serde(untagged)]

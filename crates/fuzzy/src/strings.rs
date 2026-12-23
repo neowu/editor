@@ -9,16 +9,16 @@ use gpui::BackgroundExecutor;
 use gpui::SharedString;
 use nucleo::Utf32Str;
 
-use crate::Cancelled;
-use crate::Case;
-use crate::CharBag;
-use crate::LengthPenalty;
-use crate::Query;
-use crate::case_penalty;
-use crate::count_case_mismatches;
+use crate::char_bag::CharBag;
 use crate::matcher;
 use crate::matcher::LENGTH_PENALTY;
-use crate::positions_from_sorted;
+use crate::query::Cancelled;
+use crate::query::Case;
+use crate::query::LengthPenalty;
+use crate::query::Query;
+use crate::query::case_penalty;
+use crate::query::count_case_mismatches;
+use crate::query::positions_from_sorted;
 
 #[derive(Clone, Debug)]
 pub struct StringMatchCandidate {

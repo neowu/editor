@@ -16,16 +16,16 @@ use gpui::Window;
 use gpui::div;
 use gpui::px;
 
-use crate::Color;
-use crate::DynamicSpacing;
-use crate::ElevationIndex;
-use crate::Icon;
-use crate::IconSize;
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::LabelSize;
-use crate::ToggleState;
-use crate::h_flex;
+use crate::components::icon::Icon;
+use crate::components::icon::IconSize;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::label::LabelSize;
+use crate::components::stack::h_flex;
+use crate::styles::Color;
+use crate::styles::DynamicSpacing;
+use crate::styles::ElevationIndex;
+use crate::traits::toggleable::ToggleState;
 
 // TODO: Checkbox, CheckboxWithLabel, and Switch could all be
 // restructured to use a ToggleLike, similar to Button/Buttonlike, Label/Labellike

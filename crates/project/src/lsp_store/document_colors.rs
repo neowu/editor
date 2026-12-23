@@ -13,8 +13,8 @@ use lsp::LanguageServerId;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
-use crate::DocumentColor;
-use crate::LspStore;
+use crate::lsp_data::DocumentColor;
+use crate::lsp_store::LspStore;
 use crate::lsp_store::LspStoreEvent;
 use crate::lsp_store::RunningFetch;
 use crate::lsp_store::lsp_command::GetDocumentColor;

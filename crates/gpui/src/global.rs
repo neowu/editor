@@ -1,6 +1,7 @@
+use std::borrow;
+
 // lint: expect(module_cycle)
-use crate::App;
-use crate::BorrowAppContext;
+use crate::app::App;
 
 /// Marker for types storable as globals; wrap a private `Global` in a newtype to restrict access.
 pub trait Global: 'static {}
@@ -49,5 +50,40 @@ impl<T: Global> UpdateGlobal for T {
         C: BorrowAppContext,
     {
         cx.set_global(global);
+    }
+}
+
+/// A helper trait for auto-implementing certain methods on contexts that
+/// can be used interchangeably.
+pub trait BorrowAppContext {
+    /// Set a global value on the context.
+    fn set_global<T: Global>(&mut self, global: T);
+    /// Updates the global state of the given type.
+    fn update_global<G, R>(&mut self, f: impl FnOnce(&mut G, &mut Self) -> R) -> R
+    where
+        G: Global;
+}
+
+impl<C> BorrowAppContext for C
+where
+    // lint: expect(module_cycle)
+    C: borrow::BorrowMut<App>,
+{
+    fn set_global<G: Global>(&mut self, global: G) {
+        // lint: expect(module_cycle)
+        self.borrow_mut().set_global(global);
+    }
+
+    #[track_caller]
+    fn update_global<G, R>(&mut self, f: impl FnOnce(&mut G, &mut Self) -> R) -> R
+    where
+        G: Global,
+    {
+        // lint: expect(module_cycle)
+        let mut global = self.borrow_mut().lease_global::<G>();
+        let result = f(&mut global, self);
+        // lint: expect(module_cycle)
+        self.borrow_mut().end_global_lease(global);
+        result
     }
 }

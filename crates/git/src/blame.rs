@@ -19,11 +19,11 @@ use time::OffsetDateTime;
 use time::UtcOffset;
 use time::macros::format_description;
 
-use crate::Oid;
-use crate::RepoPath;
 use crate::binary::GitBinary;
 use crate::commit::get_messages;
 use crate::commit::get_tag_names;
+use crate::oid::Oid;
+use crate::repo_path::RepoPath;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Blame {

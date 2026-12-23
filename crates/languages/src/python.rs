@@ -32,9 +32,9 @@ use serde_json::Value;
 use serde_json::json;
 use task::SpawnInTerminal;
 
-use crate::LanguageDef;
-use crate::leading_word;
-use crate::lines;
+use crate::language_def::LanguageDef;
+use crate::source_text::leading_word;
+use crate::source_text::lines;
 
 /// The project virtual environment, always `.venv` at the worktree root.
 const VENV_DIR: &str = ".venv";

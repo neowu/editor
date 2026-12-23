@@ -1,3 +1,6 @@
+use std::fmt::Debug;
+use std::ops::Deref;
+use std::ops::DerefMut;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -8,15 +11,19 @@ use gpui::Window;
 use gpui::post_inc;
 use language::AutoindentMode;
 use multi_buffer::Anchor;
+use multi_buffer::AnchorRangeExt as _;
 use multi_buffer::MultiBufferOffset;
+use multi_buffer::MultiBufferSnapshot;
+use multi_buffer::ToOffset;
 use rope::Point;
 use snippet::Snippet;
 use sum_tree::Bias;
 
 use super::AutocloseRegion;
 use super::Editor;
+use super::Selection;
 use super::SelectionEffects;
-use super::SnippetState;
+use crate::any_range_touches;
 use crate::code_context_menus::CodeContextMenu;
 use crate::code_context_menus::CompletionsMenu;
 use crate::display_map::DisplayPoint;
@@ -311,11 +318,7 @@ impl Editor {
 
 /// The active tabstop once the cursor is at `head`, or `None` when it moved onto the final one,
 /// which ends the snippet.
-pub(crate) fn tabstop_after_move<T: Ord + Copy>(
-    tabstops: &[Vec<Range<T>>],
-    active_index: usize,
-    head: T,
-) -> Option<usize> {
+fn tabstop_after_move<T: Ord + Copy>(tabstops: &[Vec<Range<T>>], active_index: usize, head: T) -> Option<usize> {
     let index = tabstop_at(tabstops, active_index, head);
     (index == active_index || index + 1 < tabstops.len()).then_some(index)
 }
@@ -327,6 +330,70 @@ fn tabstop_at<T: Ord + Copy>(tabstops: &[Vec<Range<T>>], active_index: usize, he
         return active_index;
     }
     tabstops.iter().position(contains).unwrap_or(active_index)
+}
+
+#[derive(Debug)]
+pub(crate) struct SnippetState {
+    /// The inserted text, one range per insertion.
+    spans: Vec<Range<Anchor>>,
+    pub(crate) ranges: Vec<Vec<Range<Anchor>>>,
+    pub(crate) active_index: usize,
+    choices: Vec<Option<Vec<String>>>,
+}
+
+pub(crate) struct InvalidationStack<T>(Vec<T>);
+
+impl InvalidationStack<SnippetState> {
+    /// Drops snippets until every cursor is inside the top one's text or on one of its tabstops,
+    /// and makes the tabstop under `newest_head` its active one.
+    pub(crate) fn invalidate<S>(
+        &mut self,
+        selections: &[Selection<S>],
+        newest_head: &Anchor,
+        buffer: &MultiBufferSnapshot,
+    ) where
+        S: Clone + ToOffset,
+    {
+        let newest_head = newest_head.to_offset(buffer);
+        while let Some(snippet) = self.last_mut() {
+            let tabstops = snippet
+                .ranges
+                .iter()
+                .map(|ranges| ranges.iter().map(|range| range.to_offset(buffer)).collect())
+                .collect::<Vec<Vec<_>>>();
+            let ranges = snippet.spans.iter().map(|range| range.to_offset(buffer));
+            let ranges = ranges.chain(tabstops.iter().flatten().cloned()).collect::<Vec<_>>();
+            if selections
+                .iter()
+                .all(|selection| any_range_touches(ranges.iter().cloned(), &selection.head().to_offset(buffer)))
+                && let Some(active_index) = tabstop_after_move(&tabstops, snippet.active_index, newest_head)
+            {
+                snippet.active_index = active_index;
+                break;
+            }
+            self.pop();
+        }
+    }
+}
+
+impl<T> Default for InvalidationStack<T> {
+    fn default() -> Self {
+        Self(Vec::default())
+    }
+}
+
+impl<T> Deref for InvalidationStack<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for InvalidationStack<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 #[cfg(test)]

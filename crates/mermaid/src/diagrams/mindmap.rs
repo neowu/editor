@@ -5,8 +5,8 @@ use super::Diagram;
 use super::Input;
 use super::Rendered;
 use super::common::outline::parse_outline;
-use crate::Options;
 use crate::error::Error;
+use crate::options::Options;
 
 mod db;
 mod render;

@@ -65,10 +65,10 @@ use objc2_app_kit::NSWorkspaceWillSleepNotification;
 use objc2_core_foundation::CFRunLoop;
 use parking_lot::Mutex;
 
-use crate::AppleDispatcher;
-use crate::MacDisplay;
-use crate::MacWindow;
+use crate::dispatcher::AppleDispatcher;
+use crate::display::MacDisplay;
 use crate::events::key_to_menu_equivalent;
+use crate::metal_renderer;
 use crate::notification;
 use crate::ns::NSInteger;
 use crate::ns::NSUInteger;
@@ -77,10 +77,10 @@ use crate::ns::autorelease_pool;
 use crate::ns::drain;
 use crate::ns::id;
 use crate::ns::nil;
-use crate::ns_string;
+use crate::ns::ns_string;
 use crate::pasteboard::Pasteboard;
-use crate::renderer;
-use crate::set_active_window_cursor_style;
+use crate::window::MacWindow;
+use crate::window::set_active_window_cursor_style;
 use crate::window_appearance;
 
 /// AppKit allocates the application itself, so `set_ivars` is never called: these must stay
@@ -216,7 +216,7 @@ struct MacPlatformState {
     background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
-    renderer_context: renderer::Context,
+    renderer_context: metal_renderer::Context,
     headless: bool,
     activation_policy: ActivationPolicy,
     application_created: bool,
@@ -287,7 +287,7 @@ impl MacPlatform {
             text_system,
             background_executor: BackgroundExecutor::new(Arc::<AppleDispatcher>::clone(&dispatcher)),
             foreground_executor: ForegroundExecutor::new(dispatcher),
-            renderer_context: renderer::Context::default(),
+            renderer_context: metal_renderer::Context::default(),
             general_pasteboard: Pasteboard::general(),
             find_pasteboard: Pasteboard::find(),
             reopen: None,

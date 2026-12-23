@@ -76,14 +76,14 @@ use worktree::Entry;
 
 use super::BlockLayout;
 use super::EditorElement;
-use crate::BUFFER_HEADER_PADDING;
-use crate::DisplayRow;
 use crate::Editor;
 use crate::EditorSnapshot;
 use crate::FILE_HEADER_HEIGHT;
 use crate::JumpData;
 use crate::MULTI_BUFFER_EXCERPT_HEADER_HEIGHT;
-use crate::StickyHeaderExcerpt;
+use crate::display_map::DisplayRow;
+use crate::display_map::StickyHeaderExcerpt;
+use crate::element::BUFFER_HEADER_PADDING;
 use crate::scroll::ScrollOffset;
 use crate::scroll::ScrollPixelOffset;
 

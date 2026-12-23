@@ -7,8 +7,8 @@ use std::sync::Weak;
 
 use parking_lot::Mutex;
 
-use crate::Edit;
-use crate::Patch;
+use crate::patch::Edit;
+use crate::patch::Patch;
 
 #[derive(Default)]
 pub struct Topic<T>(Mutex<Vec<Weak<Mutex<Patch<T>>>>>);

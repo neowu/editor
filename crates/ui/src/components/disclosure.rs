@@ -11,11 +11,11 @@ use gpui::SharedString;
 use gpui::Window;
 use icons::SvgIcon;
 
-use crate::ButtonCommon as _;
-use crate::Color;
-use crate::IconButton;
-use crate::IconButtonShape;
-use crate::IconSize;
+use crate::components::button::ButtonCommon as _;
+use crate::components::button::IconButton;
+use crate::components::button::IconButtonShape;
+use crate::components::icon::IconSize;
+use crate::styles::Color;
 use crate::traits::clickable::Clickable as _;
 use crate::traits::disableable::Disableable as _;
 use crate::traits::toggleable::Toggleable;

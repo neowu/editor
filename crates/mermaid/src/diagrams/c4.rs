@@ -4,8 +4,8 @@
 use super::Diagram;
 use super::Input;
 use super::Rendered;
-use crate::Options;
 use crate::error::Error;
+use crate::options::Options;
 
 mod db;
 mod layout;

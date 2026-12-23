@@ -4,8 +4,8 @@
 use std::f64::consts::PI;
 
 use super::model::RadarModel;
-use crate::Options;
 use crate::diagrams::Rendered;
+use crate::options::Options;
 use crate::svg::builder::esc_text;
 use crate::svg::builder::label_svg;
 use crate::svg::builder::push_num;

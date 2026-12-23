@@ -12,12 +12,12 @@ use exception::Exception;
 use exception::exception;
 use smallvec::SmallVec;
 
-use super::FocusHandle;
-use super::FocusId;
-use crate::EntityId;
+use super::focus::FocusHandle;
+use super::focus::FocusId;
+use crate::app::EntityId;
 // lint: expect(module_cycle)
-use crate::GlobalElementId;
-use crate::SharedString;
+use crate::element::GlobalElementId;
+use crate::shared_string::SharedString;
 
 /// Element ids root first, with each prefix's hash alongside, so a [`GlobalElementId`] needn't
 /// rehash the whole ancestor path (string names byte by byte) for every element every frame.

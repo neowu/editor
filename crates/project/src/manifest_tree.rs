@@ -22,7 +22,7 @@ use worktree::Event as WorktreeEvent;
 use worktree::Snapshot;
 use worktree::Worktree;
 
-use crate::ProjectPath;
+use crate::project_path::ProjectPath;
 use crate::worktree_store::WorktreeStore;
 use crate::worktree_store::WorktreeStoreEvent;
 

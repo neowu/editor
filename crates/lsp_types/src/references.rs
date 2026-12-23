@@ -1,10 +1,10 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::DynamicRegistrationClientCapabilities;
-use crate::PartialResultParams;
-use crate::TextDocumentPositionParams;
-use crate::WorkDoneProgressParams;
+use crate::base::TextDocumentPositionParams;
+use crate::progress::PartialResultParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::DynamicRegistrationClientCapabilities;
 
 pub type ReferenceClientCapabilities = DynamicRegistrationClientCapabilities;
 #[derive(Debug, Eq, PartialEq, Clone, Copy, Deserialize, Serialize)]

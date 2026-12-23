@@ -1,7 +1,7 @@
 use gpui::Pixels;
 use gpui::px;
 
-use crate::DynamicSpacing;
+use crate::styles::DynamicSpacing;
 
 /// Includes the gap above the window's top row (the tab bars beside the window header), which
 /// moves the window.

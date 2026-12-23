@@ -23,11 +23,11 @@ use sum_tree::Bias;
 use text::Selection;
 use text::SelectionGoal;
 
-use crate::DisplayPoint;
-use crate::DisplayRow;
 use crate::SelectMode;
 use crate::TextLayoutDetails;
 use crate::columnar_selection::ColumnarSelectionRows;
+use crate::display_map::DisplayPoint;
+use crate::display_map::DisplayRow;
 use crate::display_map::DisplaySnapshot;
 use crate::display_map::ToDisplayPoint as _;
 

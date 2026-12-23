@@ -4,7 +4,7 @@ use gpui::Axis;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::PathList;
+use crate::persistence::path_list::PathList;
 
 /// A project that was open when ed last quit.
 #[derive(Debug, PartialEq, Eq, Clone)]

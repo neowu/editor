@@ -37,15 +37,15 @@ use smallvec::smallvec;
 use text::BufferId;
 use ui::h_flex;
 
-use crate::DisplayRow;
 use crate::Editor;
 use crate::EditorSnapshot;
 use crate::EditorStyle;
 use crate::FILE_HEADER_HEIGHT;
 use crate::MULTI_BUFFER_EXCERPT_HEADER_HEIGHT;
 use crate::RowExt as _;
-use crate::StickyHeaderExcerpt;
 use crate::display_map::Block;
+use crate::display_map::DisplayRow;
+use crate::display_map::StickyHeaderExcerpt;
 use crate::element::EditorElement;
 use crate::element::SplitSide;
 use crate::element::header_jump_data;

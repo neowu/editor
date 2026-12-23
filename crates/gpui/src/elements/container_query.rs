@@ -1,21 +1,21 @@
 use refineable::Refineable as _;
 
-use crate::AnyElement;
-use crate::App;
-use crate::AvailableSpace;
-use crate::Bounds;
-use crate::Element;
-use crate::ElementId;
-use crate::GlobalElementId;
-use crate::IntoElement;
-use crate::LayoutId;
-use crate::Pixels;
-use crate::Size;
-use crate::Style;
-use crate::StyleRefinement;
-use crate::Styled;
-use crate::Window;
-use crate::relative;
+use crate::app::App;
+use crate::element::AnyElement;
+use crate::element::Element;
+use crate::element::GlobalElementId;
+use crate::element::IntoElement;
+use crate::geometry::Bounds;
+use crate::geometry::Pixels;
+use crate::geometry::Size;
+use crate::geometry::relative;
+use crate::style::Style;
+use crate::style::StyleRefinement;
+use crate::styled::Styled;
+use crate::taffy::AvailableSpace;
+use crate::taffy::LayoutId;
+use crate::window::ElementId;
+use crate::window::Window;
 
 /// Renders its contents in prepaint from its laid-out size, like a CSS container query; fills its parent by
 /// default, and its contents can't affect its own size.

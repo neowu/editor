@@ -12,8 +12,8 @@ use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::Oid;
-use crate::RepoPath;
+use crate::oid::Oid;
+use crate::repo_path::RepoPath;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FileStatus {

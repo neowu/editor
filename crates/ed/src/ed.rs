@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::io;
+use std::io::IsTerminal as _;
 use std::sync::Arc;
 
 use actions::ed::About;
@@ -98,7 +100,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(quit);
 
     // Logging to stdout means there is no log file for `OpenLog` to open.
-    if !crate::stdout_is_a_pty() {
+    if !stdout_is_a_pty() {
         cx.on_action(|_: &OpenLog, cx| {
             with_active_or_new_workspace(cx, |_, window, cx| {
                 open_log_file(window, cx);
@@ -623,6 +625,10 @@ fn open_bundled_file(
         }
     })
     .detach();
+}
+
+pub(crate) fn stdout_is_a_pty() -> bool {
+    io::stdout().is_terminal()
 }
 
 #[cfg(test)]

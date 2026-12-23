@@ -28,14 +28,10 @@ use url::Url;
 use worktree::ProjectEntryId;
 use worktree::Worktree;
 
-use super::CloseIntent;
-use super::OpenMode;
-use super::OpenVisible;
-use super::Pane;
-use super::PathList;
-use super::ProjectLocation;
 use super::Workspace;
-use super::workspace_windows;
+use super::pane::Pane;
+use super::persistence::ProjectLocation;
+use super::persistence::path_list::PathList;
 use crate::item::ItemBufferKind;
 use crate::item::ItemHandle;
 use crate::item::ProjectItem;
@@ -1146,6 +1142,43 @@ pub fn open_new(
             .ok();
         Ok(())
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CloseIntent {
+    /// Quit the program entirely.
+    Quit,
+    /// Close a window.
+    CloseWindow,
+    /// Replace the workspace in an existing window.
+    ReplaceWindow,
+}
+
+/// Controls which types of items should be made visible in the project panel
+/// when opened.
+#[derive(Debug, Clone)]
+pub enum OpenVisible {
+    /// Make all opened items visible (both files and directories).
+    All,
+    /// Don't make any opened items visible.
+    None,
+    /// Only make opened files visible, not directories.
+    OnlyFiles,
+    /// Only make opened directories visible, not files.
+    OnlyDirectories,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OpenMode {
+    /// Open the workspace in a new window.
+    NewWindow,
+    /// Replace the requesting window's workspace.
+    #[default]
+    Activate,
+}
+
+fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
+    cx.windows().into_iter().filter_map(|window| window.downcast::<Workspace>()).collect()
 }
 
 #[cfg(test)]

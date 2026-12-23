@@ -11,10 +11,12 @@ use editor::items::entry_diagnostic_aware_icon_decoration_and_color;
 use editor::items::entry_git_aware_label_color;
 use exception::exception;
 use file_icons::FileIcons;
+use fuzzy::CharBag;
 use git::status::GitSummary;
 use gpui::AppContext as _;
 use gpui::Context;
 use gpui::Focusable as _;
+use gpui::Task;
 use gpui::Window;
 use icons::SvgIcon;
 use language::WorktreeId;
@@ -34,20 +36,19 @@ use worktree::Snapshot;
 
 use super::EntryDetails;
 use super::FoldedAncestors;
-use super::LIBRARIES_ENTRY_ID;
-use super::LIBRARIES_WORKTREE_ID;
 use super::NEW_ENTRY_ID;
 use super::ProjectPanel;
 use super::State;
 use super::StickyDetails;
 use super::TemporaryUnfoldedPendingState;
-use super::UpdateVisibleEntriesTask;
 use super::VisibleEntriesForWorktree;
-use super::entry_file_name;
-use super::item_width_estimate;
-use super::libraries_header_entry;
 use super::sort_worktree_entries;
 use crate::utils;
+
+/// The "External Libraries" group row is a one-entry section with ids that no
+/// worktree uses, so row indexing, selection and scrolling treat it like any other row.
+pub(crate) const LIBRARIES_WORKTREE_ID: WorktreeId = WorktreeId::from_usize(usize::MAX);
+pub(crate) const LIBRARIES_ENTRY_ID: ProjectEntryId = ProjectEntryId::from_usize(usize::MAX - 1);
 
 impl ProjectPanel {
     pub(super) fn index_for_selection(&self, selection: SelectedEntry) -> Option<(usize, usize, usize)> {
@@ -850,4 +851,60 @@ impl ProjectPanel {
 fn has_single_dir_child(snapshot: &Snapshot, path: &RelPath) -> bool {
     let mut children = snapshot.child_entries(path);
     children.next().is_some_and(|child| child.kind.is_dir()) && children.next().is_none()
+}
+
+pub(crate) struct UpdateVisibleEntriesTask {
+    _visible_entries_task: Task<()>,
+    focus_filename_editor: bool,
+    autoscroll: bool,
+    /// Kept across superseding updates, so a reveal isn't lost when another
+    /// update (e.g. a library becoming listed) replaces its task.
+    selected_entry: Option<(WorktreeId, ProjectEntryId)>,
+}
+
+impl Default for UpdateVisibleEntriesTask {
+    fn default() -> Self {
+        UpdateVisibleEntriesTask {
+            _visible_entries_task: Task::ready(()),
+            focus_filename_editor: Default::default(),
+            autoscroll: Default::default(),
+            selected_entry: None,
+        }
+    }
+}
+
+/// A single-file worktree's root entry has an empty path, so its name is the worktree's root name.
+pub(crate) fn entry_file_name<'a>(entry: &'a Entry, root_name: &'a RelPath) -> &'a str {
+    entry.path.file_name().unwrap_or_else(|| root_name.as_unix_str())
+}
+
+const fn item_width_estimate(depth: usize, item_text_chars: usize, is_symlink: bool) -> usize {
+    const ICON_SIZE_FACTOR: usize = 2;
+    let mut item_width = depth * ICON_SIZE_FACTOR + item_text_chars;
+    if is_symlink {
+        item_width += ICON_SIZE_FACTOR;
+    }
+    item_width
+}
+
+pub(crate) fn libraries_header_entry() -> GitEntry {
+    GitEntry {
+        entry: Entry {
+            id: LIBRARIES_ENTRY_ID,
+            kind: EntryKind::Dir,
+            path: RelPath::empty_arc(),
+            inode: 0,
+            mtime: None,
+            canonical_path: None,
+            is_ignored: false,
+            is_hidden: false,
+            is_always_included: false,
+            is_external: false,
+            size: 0,
+            char_bag: CharBag::default(),
+            is_fifo: false,
+            is_writable: false,
+        },
+        git_summary: GitSummary::default(),
+    }
 }

@@ -29,19 +29,15 @@ use super::CharClassifier;
 use super::CharKind;
 use super::CharScopeContext;
 use super::CodeAction;
-use super::CodeContextMenu;
 use super::CodeLabel;
 use super::Completion;
 use super::CompletionDisplayOptions;
 use super::CompletionDocumentation;
-use super::CompletionId;
 use super::CompletionIntent;
 use super::CompletionItemKind;
 use super::CompletionResponse;
 use super::CompletionSource;
 use super::CompletionTriggerKind;
-use super::CompletionsMenu;
-use super::CompletionsMenuSource;
 use super::Context;
 use super::Editor;
 use super::EditorEvent;
@@ -49,7 +45,6 @@ use super::Entity;
 use super::InsertTextFormat;
 use super::InsertTextMode;
 use super::LanguageServerId;
-use super::LinkedEdits;
 use super::LspAction;
 use super::Point;
 use super::Project;
@@ -64,10 +59,15 @@ use super::Task;
 use super::Window;
 use super::WordsCompletionMode;
 use super::WordsQuery;
+use super::code_context_menus::CodeContextMenu;
+use super::code_context_menus::CompletionId;
+use super::code_context_menus::CompletionsMenu;
+use super::code_context_menus::CompletionsMenuSource;
+use super::linked_editing_ranges::LinkedEdits;
 use super::point_to_lsp;
 use super::post_inc;
-use crate::CompletionProvider;
 use crate::hover_popover;
+use crate::semantics_provider::CompletionProvider;
 
 impl Editor {
     pub(crate) fn show_word_completions(
@@ -1086,22 +1086,6 @@ impl CompletionProvider for Entity<Project> {
     fn show_snippets(&self) -> bool {
         true
     }
-}
-
-pub(crate) fn split_words(text: &str) -> impl Iterator<Item = &str> + '_ {
-    let mut prev_index = 0;
-    let mut prev_codepoint: Option<char> = None;
-    text.char_indices().chain([(text.len(), '\0')]).filter_map(move |(index, codepoint)| {
-        let prev_codepoint = prev_codepoint.replace(codepoint)?;
-        let is_boundary = index == text.len()
-            || !prev_codepoint.is_uppercase() && codepoint.is_uppercase()
-            || !prev_codepoint.is_alphanumeric() && codepoint.is_alphanumeric();
-        is_boundary.then(|| {
-            let chunk = &text[prev_index..index];
-            prev_index = index;
-            chunk
-        })
-    })
 }
 
 /// Suffixes of `text` split at word boundaries (before and after every non-word character), shortest first.

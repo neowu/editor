@@ -10,14 +10,14 @@ use gpui::Window;
 use gpui::div;
 use icons::SvgIcon;
 
-use crate::Color;
-use crate::DynamicSpacing;
-use crate::Icon;
-use crate::IconSize;
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::LabelSize;
-use crate::h_flex;
+use crate::components::icon::Icon;
+use crate::components::icon::IconSize;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::label::LabelSize;
+use crate::components::stack::h_flex;
+use crate::styles::Color;
+use crate::styles::DynamicSpacing;
 use crate::traits::toggleable::Toggleable;
 
 #[derive(IntoElement)]

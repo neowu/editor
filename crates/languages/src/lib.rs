@@ -2,15 +2,11 @@ use std::sync::Arc;
 
 use fs::Fs;
 use gpui::App;
-use language::ContextProvider;
-use language::LanguageConfig;
 use language::LanguageRegistry;
 use language::LspAdapter;
-use language::ManifestName;
 use language::ManifestProvider;
 use language::PLAIN_TEXT;
 use language::language_settings::AllLanguageSettings;
-use language::language_settings::LanguageSettings;
 use project::library::LibraryProviders;
 use python::PyprojectTomlManifestProvider;
 use rust::CargoLibraryProvider;
@@ -26,6 +22,7 @@ mod git_commit;
 mod go;
 mod html;
 mod json;
+mod language_def;
 mod log;
 mod markdown;
 mod npx;
@@ -33,13 +30,14 @@ mod package_json;
 mod plain_text;
 mod python;
 mod rust;
+mod source_text;
 mod terraform;
 mod tombi;
 mod tsgo;
 mod typescript;
 mod yaml;
 
-pub(crate) use package_json::PackageJson;
+pub(crate) use language_def::LanguageDef;
 
 pub fn init(languages: &LanguageRegistry, fs: Arc<Fs>, cx: &mut App) {
     let biome: Arc<dyn LspAdapter> = Arc::new(biome::BiomeLspAdapter::new(Arc::clone(&fs)));
@@ -75,46 +73,6 @@ pub fn init(languages: &LanguageRegistry, fs: Arc<Fs>, cx: &mut App) {
     LibraryProviders::register(Arc::new(CargoLibraryProvider), cx);
 }
 
-/// Each line of `source`, without its line break, and the offset it starts at.
-pub(crate) fn lines(source: &str) -> impl Iterator<Item = (usize, &str)> {
-    let mut offset = 0;
-    source.split_inclusive('\n').map(move |line| {
-        let start = offset;
-        offset += line.len();
-        (start, line.trim_end_matches(['\n', '\r']))
-    })
-}
-
-/// The identifier `text` starts with.
-pub(crate) fn leading_word(text: &str) -> &str {
-    let end = text.find(|char: char| !char.is_alphanumeric() && char != '_').unwrap_or(text.len());
-    &text[..end]
-}
-
-/// Everything that defines a language; each language module builds its own.
-pub(crate) struct LanguageDef {
-    /// Source of the language's `config/{lang}.toml`, via `include_str!`.
-    config: &'static str,
-    /// Language servers in start order; the first is the primary server.
-    adapters: Vec<Arc<dyn LspAdapter>>,
-    context: Option<Arc<dyn ContextProvider>>,
-    manifest_name: Option<ManifestName>,
-    settings: LanguageSettings,
-    /// File globs that select the language before path suffixes do.
-    file_types: &'static [&'static str],
-}
-
-impl LanguageDef {
-    /// A language with no servers or tasks.
-    pub(crate) const fn new(config: &'static str, settings: LanguageSettings) -> Self {
-        Self { config, adapters: Vec::new(), context: None, manifest_name: None, settings, file_types: &[] }
-    }
-
-    fn parse_config(&self) -> LanguageConfig {
-        LanguageConfig::from_toml(self.config).unwrap_or_else(|error| panic!("invalid language config: {error:#}"))
-    }
-}
-
 fn register(languages: &LanguageRegistry, definition: LanguageDef, cx: &mut App) {
     let config = definition.parse_config();
     let LanguageDef { adapters, context, manifest_name, settings, file_types, .. } = definition;
@@ -131,6 +89,7 @@ mod tests {
     use std::path::PathBuf;
 
     use language::FoundRunnable;
+    use language::LanguageConfig;
     use language::RunContext;
     use language::language_settings::Formatter;
     use language::language_settings::WordsCompletionMode;
@@ -190,13 +149,6 @@ mod tests {
         let path = format!("{}/config/{lang}.toml", env!("CARGO_MANIFEST_DIR"));
         LanguageConfig::from_toml(&std::fs::read_to_string(&path).unwrap())
             .unwrap_or_else(|error| panic!("{path}: {error:#}"))
-    }
-
-    #[test]
-    fn lines_carry_their_offsets_and_leading_word_stops_at_punctuation() {
-        assert_eq!(lines("a\r\n\nbc").collect::<Vec<_>>(), [(0, "a"), (3, ""), (4, "bc")]);
-        assert_eq!(leading_word("test_a(x)"), "test_a");
-        assert_eq!(leading_word("(x)"), "");
     }
 
     #[test]

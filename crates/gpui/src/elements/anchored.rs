@@ -1,24 +1,24 @@
 use smallvec::SmallVec;
 
-use crate::Anchor;
-use crate::AnyElement;
-use crate::App;
-use crate::Axis;
-use crate::Bounds;
-use crate::Display;
-use crate::Edges;
-use crate::Element;
-use crate::GlobalElementId;
-use crate::IntoElement;
-use crate::LayoutId;
-use crate::ParentElement;
-use crate::Pixels;
-use crate::Point;
-use crate::Position;
-use crate::Size;
-use crate::Style;
-use crate::Window;
-use crate::point;
+use crate::app::App;
+use crate::element::AnyElement;
+use crate::element::Element;
+use crate::element::GlobalElementId;
+use crate::element::IntoElement;
+use crate::element::ParentElement;
+use crate::geometry::Anchor;
+use crate::geometry::Axis;
+use crate::geometry::Bounds;
+use crate::geometry::Edges;
+use crate::geometry::Pixels;
+use crate::geometry::Point;
+use crate::geometry::Size;
+use crate::geometry::point;
+use crate::style::Display;
+use crate::style::Position;
+use crate::style::Style;
+use crate::taffy::LayoutId;
+use crate::window::Window;
 
 /// The state that the anchored element element uses to track its children.
 pub struct AnchoredState {

@@ -19,8 +19,6 @@ use sysinfo::System;
 use sysinfo::UpdateKind;
 use vte::ansi::PromptMark;
 
-use crate::Terminal;
-
 #[derive(Clone, Copy)]
 pub struct ProcessIdGetter {
     handle: i32,
@@ -223,13 +221,17 @@ impl PtyProcessInfo {
 
     /// Checks at once and again after [`RECHECK_DELAY`] of quiet output: the shell echoes a
     /// command before starting the job, and a quiet job (`sleep`) prints nothing more.
-    pub(crate) fn emit_title_changed_if_changed(self: &Arc<Self>, cx: &Context<'_, Terminal>) {
+    pub(crate) fn watch_changes<T: 'static>(
+        self: &Arc<Self>,
+        cx: &Context<'_, T>,
+        on_change: fn(&mut T, Option<PathBuf>, &mut Context<T>),
+    ) {
         if self.task.lock().is_some() {
             self.woken.store(true, Ordering::Relaxed);
             return;
         }
         let weak = Arc::downgrade(self);
-        *self.task.lock() = Some(cx.spawn(async move |term, cx| {
+        *self.task.lock() = Some(cx.spawn(async move |this_entity, cx| {
             let mut quiet = false;
             loop {
                 let Some(this) = weak.upgrade() else {
@@ -239,13 +241,7 @@ impl PtyProcessInfo {
                 let (has_changed, new_cwd) =
                     cx.background_executor().spawn(async move { detect.detect_change() }).await;
                 if has_changed {
-                    term.update(cx, |terminal, cx| {
-                        if let Some(cwd) = new_cwd {
-                            terminal.record_cwd_change(cwd);
-                        }
-                        terminal.foreground_process_changed(cx);
-                    })
-                    .ok();
+                    this_entity.update(cx, |entity, cx| on_change(entity, new_cwd, cx)).ok();
                 }
                 if quiet && !this.woken.load(Ordering::Relaxed) {
                     this.task.lock().take();

@@ -23,7 +23,7 @@ use workspace::Workspace;
 use workspace::item::ItemHandle;
 use workspace::status_item_color;
 
-use crate::LanguageSelector;
+use crate::selector::LanguageSelector;
 
 pub struct ActiveBufferLanguage {
     // `None` hides the button; `Some` holds the label to show.

@@ -10,12 +10,12 @@ use serde::Deserialize;
 use sum_tree::Bias;
 use workspace::searchable::Direction;
 
-use super::DisplayPoint;
-use super::DisplaySnapshot;
 use super::SelectionGoal;
-use super::ToDisplayPoint as _;
-use crate::DisplayRow;
+use super::display_map::DisplayPoint;
+use super::display_map::DisplaySnapshot;
+use super::display_map::ToDisplayPoint as _;
 use crate::TextLayoutDetails;
+use crate::display_map::DisplayRow;
 
 /// `SingleLine` searches one line at a time; `MultiLine` continues to the end of the string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

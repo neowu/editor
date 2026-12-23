@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use serde::Deserialize;
 
-use crate::LanguageName;
+use crate::language_name::LanguageName;
 
 pub const INDENT_GUIDES: IndentGuideSettings = IndentGuideSettings { line_width: 1, active_line_width: 1 };
 pub const WHITESPACE_SPACE: &str = "•";

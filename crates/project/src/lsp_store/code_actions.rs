@@ -29,9 +29,9 @@ use super::LocalLspStore;
 use super::LspStore;
 use super::LspStoreEvent;
 use super::rust_analyzer_ext::RENAME_COMMAND;
-use crate::CodeAction;
-use crate::LspAction;
-use crate::ProjectTransaction;
+use crate::buffer_store::ProjectTransaction;
+use crate::lsp_data::CodeAction;
+use crate::lsp_data::LspAction;
 use crate::lsp_store::lsp_command::GetCodeActions;
 use crate::lsp_store::lsp_command::GetCodeLens;
 

@@ -33,14 +33,14 @@ use ui::Label;
 use ui::LabelCommon as _;
 use worktree::ProjectEntryId;
 
-// lint: expect(module_cycle)
-use crate::ItemNavHistory;
 use crate::Workspace;
 use crate::invalid_item_view::InvalidItemView;
 // lint: expect(module_cycle)
 use crate::item_registry::SerializableItemRegistry;
 // lint: expect(module_cycle)
 use crate::pane;
+// lint: expect(module_cycle)
+use crate::pane::ItemNavHistory;
 // lint: expect(module_cycle)
 use crate::pane::Pane;
 // lint: expect(module_cycle)

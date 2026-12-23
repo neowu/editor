@@ -11,7 +11,7 @@ pub(crate) use no_action::is_no_action;
 pub(crate) use no_action::is_unbind;
 use rustc_hash::FxHashMap;
 
-use crate::TypeIdHashBuilder;
+use crate::util::TypeIdHashBuilder;
 
 /// Declares a module's actions and its `ACTIONS` list, which `App::register_actions` makes known by name.
 /// The first list defines unit structs; the others name types defined beside the call, see `spec/action.md`.

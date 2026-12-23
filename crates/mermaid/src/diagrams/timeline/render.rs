@@ -2,10 +2,10 @@
 //! running down. Port of Pele's `src/diagrams/timeline/render.ts`.
 
 use super::db::TimelineDb;
-use crate::Options;
 use crate::diagrams::Rendered;
 use crate::diagrams::common::fit::fit_label;
 use crate::diagrams::common::fit::plain_label;
+use crate::options::Options;
 use crate::svg::builder::esc_text;
 use crate::svg::builder::label_svg;
 use crate::svg::builder::push_num;

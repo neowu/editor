@@ -39,9 +39,9 @@ use spell_check::PROJECT_WORDS_FILE;
 use text::BufferId;
 use text::OffsetRangeExt as _;
 
-use crate::CodeActionProvider;
 use crate::Editor;
-use crate::HighlightKey;
+use crate::display_map::HighlightKey;
+use crate::semantics_provider::CodeActionProvider;
 
 const DEBOUNCE: Duration = Duration::from_millis(50);
 const GIT_SCISSORS: &str = "# ------------------------ >8 ------------------------";

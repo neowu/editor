@@ -6,10 +6,10 @@ use gpui::RenderOnce;
 use gpui::Styled as _;
 use gpui::Window;
 
-use crate::Label;
-use crate::LabelCommon as _;
-use crate::LabelSize;
-use crate::h_flex;
+use crate::components::label::Label;
+use crate::components::label::LabelCommon as _;
+use crate::components::label::LabelSize;
+use crate::components::stack::h_flex;
 use crate::styles::rems_from_px;
 
 /// The count is capped at 99 and displayed as "99+" beyond that.

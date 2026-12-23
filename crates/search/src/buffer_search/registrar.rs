@@ -10,7 +10,7 @@ use gpui::Window;
 use workspace::Pane;
 use workspace::WorkspaceActions;
 
-use crate::BufferSearchBar;
+use crate::buffer_search::BufferSearchBar;
 
 /// Inverts the dependency so downstream users register search actions without
 /// knowing what they are.

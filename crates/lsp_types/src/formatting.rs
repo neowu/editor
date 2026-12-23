@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::DynamicRegistrationClientCapabilities;
-use crate::Range;
-use crate::TextDocumentIdentifier;
-use crate::TextDocumentPositionParams;
-use crate::WorkDoneProgressParams;
+use crate::base::Range;
+use crate::base::TextDocumentIdentifier;
+use crate::base::TextDocumentPositionParams;
+use crate::progress::WorkDoneProgressParams;
+use crate::registration::DynamicRegistrationClientCapabilities;
 
 pub type DocumentFormattingClientCapabilities = DynamicRegistrationClientCapabilities;
 pub type DocumentRangeFormattingClientCapabilities = DynamicRegistrationClientCapabilities;

@@ -20,9 +20,9 @@ use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
 use super::Event;
-use super::OpenMode;
-use super::Pane;
 use super::Workspace;
+use super::open::OpenMode;
+use super::pane::Pane;
 use super::persistence;
 use super::restored_active_pane;
 use crate::item::ItemHandle;

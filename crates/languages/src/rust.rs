@@ -41,7 +41,7 @@ use rustc_hash::FxHashMap;
 use serde_json::json;
 use smallvec::SmallVec;
 
-use crate::LanguageDef;
+use crate::language_def::LanguageDef;
 
 struct RustLspAdapter;
 

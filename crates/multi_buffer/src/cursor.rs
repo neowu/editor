@@ -14,10 +14,10 @@ use sum_tree::Dimension;
 use super::DiffTransform;
 use super::DiffTransformSummary;
 use super::Excerpt;
-use super::MultiBufferDimension;
-use super::MultiBufferOffset;
 use super::MultiBufferSnapshot;
 use super::dimension::ExcerptDimension;
+use super::dimension::MultiBufferDimension;
+use super::dimension::MultiBufferOffset;
 use super::dimension::OutputDimension;
 use super::find_diff_state;
 

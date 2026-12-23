@@ -28,12 +28,12 @@ use rustc_hash::FxHashSet;
 use sum_tree::Bias;
 use text::Anchor;
 
-use crate::LanguageServerToQuery;
-use crate::LspStore;
-use crate::LspStoreEvent;
 use crate::lsp_store::LanguageServerState;
-use crate::lsp_store::document_selector_context_for_language;
-use crate::lsp_store::document_selector_matches;
+use crate::lsp_store::LanguageServerToQuery;
+use crate::lsp_store::LspStore;
+use crate::lsp_store::LspStoreEvent;
+use crate::lsp_store::capabilities::document_selector_context_for_language;
+use crate::lsp_store::capabilities::document_selector_matches;
 use crate::lsp_store::lsp_command::SemanticTokensDelta;
 use crate::lsp_store::lsp_command::SemanticTokensEdit;
 use crate::lsp_store::lsp_command::SemanticTokensFull;

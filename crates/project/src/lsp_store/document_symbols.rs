@@ -19,7 +19,7 @@ use rustc_hash::FxHashSet;
 use sum_tree::Bias;
 use text::Anchor;
 
-use crate::DocumentSymbol;
+use crate::lsp_data::DocumentSymbol;
 use crate::lsp_store::LspStore;
 use crate::lsp_store::LspStoreEvent;
 use crate::lsp_store::RunningFetch;
