@@ -10,7 +10,9 @@ use super::Window;
 use crate::app::App;
 use crate::assets::RenderImage;
 use crate::assets::RenderImageParams;
+use crate::atlas::AtlasTile;
 use crate::color::Background;
+use crate::color::BackgroundTag;
 use crate::color::Hsla;
 use crate::color::transparent_black;
 use crate::geometry::Bounds;
@@ -26,7 +28,6 @@ use crate::geometry::Size;
 use crate::geometry::point;
 use crate::geometry::px;
 use crate::geometry::size;
-use crate::platform::AtlasTile;
 use crate::scene::BorderStyle;
 use crate::scene::MonochromeSprite;
 use crate::scene::Path;
@@ -39,8 +40,8 @@ use crate::scene::TransformationMatrix;
 use crate::scene::Underline;
 use crate::shared_string::SharedString;
 use crate::style::BoxShadow;
-use crate::style::StrikethroughStyle;
-use crate::style::UnderlineStyle;
+use crate::style::Fill;
+use crate::style::Style;
 use crate::svg_renderer::RenderSvgParams;
 use crate::svg_renderer::SMOOTH_SVG_SCALE_FACTOR;
 use crate::text_system::FontId;
@@ -48,12 +49,13 @@ use crate::text_system::GlyphId;
 use crate::text_system::RenderGlyphParams;
 use crate::text_system::SUBPIXEL_VARIANTS_X;
 use crate::text_system::SUBPIXEL_VARIANTS_Y;
-// lint: expect(module_cycle)
-use crate::ui_snapshot::UiText;
+use crate::text_system::StrikethroughStyle;
+use crate::text_system::UnderlineStyle;
 use crate::util::ceil_to_device_pixel;
 use crate::util::round_half_toward_zero;
 use crate::util::round_stroke_to_device_pixel;
 use crate::util::round_to_device_pixel;
+use crate::window::ui_snapshot::UiText;
 
 const MAX_GLYPH_CACHE_ENTRIES: usize = 1 << 14;
 
@@ -89,7 +91,6 @@ const DEVICE_PIXEL_TOLERANCE: f32 = 0.01;
 /// elsewhere ([`Window::replay_paint`]) instead of painting.
 pub struct PaintRecording {
     scene: Rc<SceneRecording>,
-    // lint: expect(module_cycle)
     ui_texts: Vec<UiText>,
     content_mask: ContentMask<Pixels>,
     opacity: f32,
@@ -128,7 +129,6 @@ impl Window {
     /// `None` when what it painted can't be replayed (an animated sprite).
     pub fn record_paint(&mut self, paint: impl FnOnce(&mut Self)) -> Option<PaintRecording> {
         let scene_start = self.next_frame.scene.len();
-        // lint: expect(module_cycle)
         let ui_texts_start = self.ui_text_count();
         let pinned = self.next_frame.scene.pinned();
         paint(self);
@@ -138,7 +138,6 @@ impl Window {
             movable_x: scene.moves_with_bounds && pinned.x == pinned_after.x,
             movable_y: scene.moves_with_bounds && pinned.y == pinned_after.y,
             scene,
-            // lint: expect(module_cycle)
             ui_texts: self.ui_texts_since(ui_texts_start),
             content_mask: self.content_mask(),
             opacity: self.element_opacity(),
@@ -155,7 +154,6 @@ impl Window {
             return false;
         };
         self.next_frame.scene.replay_moved(&recording.scene, device_offset);
-        // lint: expect(module_cycle)
         self.replay_ui_texts(&recording.ui_texts, offset, &recording.content_mask.bounds);
         true
     }
@@ -355,12 +353,7 @@ impl Window {
 
     /// Call after the element's background so the shadow layers on top of the fill; drop shadows
     /// are skipped (see [`Self::paint_drop_shadows`]).
-    pub(crate) fn paint_inset_shadows(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        corner_radii: Corners<Pixels>,
-        shadows: &[BoxShadow],
-    ) {
+    fn paint_inset_shadows(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>, shadows: &[BoxShadow]) {
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
@@ -864,6 +857,61 @@ fn snap_corner_radii(
         top_right: snap(corner_radii.top_right),
         bottom_right: snap(corner_radii.bottom_right),
         bottom_left: snap(corner_radii.bottom_left),
+    }
+}
+
+impl Style {
+    /// Paints the background of an element styled with this style.
+    pub(crate) fn paint(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
+        let rem_size = window.rem_size();
+        let corner_radii = self.corner_radii.to_pixels(rem_size).clamp_radii_for_quad_size(bounds.size);
+
+        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+
+        let background_color = self.background.as_ref().map(Fill::color);
+        if background_color.is_some_and(|color| !color.is_transparent()) {
+            let mut border_color = match background_color {
+                Some(color) => match color.tag {
+                    BackgroundTag::Solid | BackgroundTag::PatternSlash | BackgroundTag::Checkerboard => color.solid,
+
+                    BackgroundTag::LinearGradient => color.colors.first().map_or_default(|stop| stop.color),
+                },
+                None => Hsla::default(),
+            };
+            border_color.a = 0.;
+            window.paint_quad(quad(
+                bounds,
+                corner_radii,
+                background_color.unwrap_or_default(),
+                Edges::default(),
+                border_color,
+                self.border_style,
+            ));
+        }
+
+        window.paint_inset_shadows(bounds, corner_radii, &self.box_shadow);
+
+        continuation(window, cx);
+
+        if self.is_border_visible() {
+            let border_widths = self.border_widths.to_pixels(rem_size);
+            let mut background = self.border_color.unwrap_or_default();
+            background.a = 0.;
+            window.paint_quad(quad(
+                bounds,
+                corner_radii,
+                background,
+                border_widths,
+                self.border_color.unwrap_or_default(),
+                self.border_style,
+            ));
+        }
     }
 }
 

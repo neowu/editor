@@ -20,8 +20,8 @@ use crate::app::Reservation;
 use crate::app::async_context::AsyncApp;
 use crate::app::entity_map::EntityId;
 use crate::app::entity_map::WeakEntity;
+use crate::app::global::Global;
 use crate::executor::Task;
-use crate::global::Global;
 use crate::subscription::Subscription;
 // lint: expect(module_cycle)
 use crate::view::AnyView;

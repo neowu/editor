@@ -5,8 +5,8 @@ use crate::app::Context;
 use crate::app::Entity;
 use crate::geometry::Bounds;
 use crate::geometry::Pixels;
-use crate::platform::InputHandler;
-use crate::platform::UTF16Selection;
+use crate::window::InputHandler;
+use crate::window::UTF16Selection;
 use crate::window::Window;
 
 /// View-side text input; wrap in [`ElementInputHandler<V>`] and assign via [`Window::handle_input`] during paint.

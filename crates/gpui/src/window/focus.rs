@@ -56,6 +56,7 @@ impl FocusId {
 
     /// Obtains whether this handle contains the given handle in the most recently rendered frame.
     fn contains(self, other: Self, window: &Window) -> bool {
+        // lint: expect(module_cycle)
         window.rendered_frame.dispatch_tree.focus_contains(self, other)
     }
 }

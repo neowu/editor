@@ -8,8 +8,8 @@ use crate::action::Action;
 use crate::action::Unbind;
 use crate::action::is_no_action;
 use crate::action::is_unbind;
-use crate::platform::AsKeystroke;
-use crate::platform::Keystroke;
+use crate::keystroke::AsKeystroke;
+use crate::keystroke::Keystroke;
 use crate::util::TypeIdHashBuilder;
 
 mod binding;

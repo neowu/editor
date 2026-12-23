@@ -3,7 +3,6 @@ use smallvec::SmallVec;
 use crate::app::App;
 use crate::element::AnyElement;
 use crate::element::Element;
-use crate::element::GlobalElementId;
 use crate::element::IntoElement;
 use crate::element::ParentElement;
 use crate::geometry::Anchor;
@@ -18,6 +17,7 @@ use crate::style::Display;
 use crate::style::Position;
 use crate::style::Style;
 use crate::taffy::LayoutId;
+use crate::window::GlobalElementId;
 use crate::window::Window;
 
 /// The state that the anchored element element uses to track its children.

@@ -21,11 +21,10 @@ use crate::geometry::Point;
 use crate::geometry::Size;
 use crate::geometry::point;
 use crate::geometry::px;
-// lint: expect(module_cycle)
-use crate::platform::PlatformTextSystem;
 use crate::shared_string::SharedString;
 use crate::text_system::FontId;
 use crate::text_system::GlyphId;
+use crate::text_system::PlatformTextSystem;
 
 /// A laid out and styled line of text.
 #[derive(Default, Debug)]
@@ -338,7 +337,6 @@ impl WrappedLineLayout {
 // lint: expect(unused_pub) used by test/gpui_test, which checks the cache over CoreText
 pub struct LineLayoutCache {
     state: RefCell<LineLayoutCacheState>,
-    // lint: expect(module_cycle)
     platform_text_system: Arc<dyn PlatformTextSystem>,
     /// Advances when [`TextSystem::add_fonts`] successfully changes the font database.
     font_generation: Arc<AtomicUsize>,
@@ -388,7 +386,6 @@ pub struct LineLayoutIndex {
 }
 
 impl LineLayoutCache {
-    // lint: expect(module_cycle)
     // lint: expect(unused_pub) used by test/gpui_test, which checks the cache over CoreText
     pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>, font_generation: Arc<AtomicUsize>) -> Self {
         let cached_font_generation = font_generation.load(Ordering::Acquire);
@@ -573,7 +570,6 @@ impl LineLayoutCache {
         }
 
         let text = SharedString::from(text);
-        // lint: expect(module_cycle)
         let mut layout = self.platform_text_system.layout_line(&text, font_size, runs);
         self.shaped_lines.set(self.shaped_lines.get() + 1);
 

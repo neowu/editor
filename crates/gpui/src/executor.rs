@@ -17,13 +17,9 @@ use std::thread::ThreadId;
 use std::time::Duration;
 use std::time::Instant;
 
+use async_task::Runnable;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-
-// lint: expect(module_cycle)
-use crate::platform::PlatformDispatcher;
-// lint: expect(module_cycle)
-use crate::platform::RunnableVariant;
 
 /// Task priority for background tasks, mapped to the platform's queue priorities.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -91,11 +87,20 @@ impl<T> Future for Task<T> {
     }
 }
 
+pub type RunnableVariant = Runnable;
+
+/// Dispatches executor tasks through the platform's threads and timers.
+pub trait PlatformDispatcher: Send + Sync {
+    fn is_main_thread(&self) -> bool;
+    fn dispatch(&self, runnable: RunnableVariant, priority: Priority);
+    fn dispatch_on_main_thread(&self, runnable: RunnableVariant);
+    fn dispatch_after(&self, duration: Duration, runnable: RunnableVariant);
+}
+
 /// A pointer to the executor that is currently running,
 /// for spawning background tasks.
 #[derive(Clone)]
 pub struct BackgroundExecutor {
-    // lint: expect(module_cycle)
     dispatcher: Arc<dyn PlatformDispatcher>,
 }
 
@@ -103,14 +108,12 @@ pub struct BackgroundExecutor {
 /// for spawning tasks on the main thread.
 #[derive(Clone)]
 pub struct ForegroundExecutor {
-    // lint: expect(module_cycle)
     dispatcher: Arc<dyn PlatformDispatcher>,
     not_send: PhantomData<Rc<()>>,
 }
 
 impl BackgroundExecutor {
     /// Creates a new BackgroundExecutor from the given PlatformDispatcher.
-    // lint: expect(module_cycle)
     pub fn new(dispatcher: Arc<dyn PlatformDispatcher>) -> Self {
         Self { dispatcher }
     }
@@ -129,7 +132,6 @@ impl BackgroundExecutor {
         R: Send + 'static,
     {
         let dispatcher = Arc::clone(&self.dispatcher);
-        // lint: expect(module_cycle)
         let (runnable, task) = async_task::spawn(future, move |runnable| dispatcher.dispatch(runnable, priority));
         runnable.schedule();
         Task(TaskState::Spawned(task))
@@ -180,7 +182,6 @@ impl BackgroundExecutor {
         // The future never pends, so the schedule callback runs exactly once: as the delayed dispatch.
         let dispatcher = Arc::clone(&self.dispatcher);
         let (runnable, task) =
-            // lint: expect(module_cycle)
             async_task::spawn(async {}, move |runnable| dispatcher.dispatch_after(duration, runnable));
         runnable.schedule();
         Task(TaskState::Spawned(task))
@@ -193,14 +194,12 @@ impl BackgroundExecutor {
 
     /// Whether we're on the main thread.
     pub(crate) fn is_main_thread(&self) -> bool {
-        // lint: expect(module_cycle)
         self.dispatcher.is_main_thread()
     }
 }
 
 impl ForegroundExecutor {
     /// Creates a new ForegroundExecutor from the given PlatformDispatcher.
-    // lint: expect(module_cycle)
     pub fn new(dispatcher: Arc<dyn PlatformDispatcher>) -> Self {
         Self { dispatcher, not_send: PhantomData }
     }
@@ -214,7 +213,6 @@ impl ForegroundExecutor {
         let dispatcher = Arc::clone(&self.dispatcher);
         let (runnable, task) = spawn_local_with_source_location(
             future,
-            // lint: expect(module_cycle)
             move |runnable| dispatcher.dispatch_on_main_thread(runnable),
             Location::caller(),
         );
@@ -274,7 +272,6 @@ fn spawn_local_with_source_location<Fut, S>(
     future: Fut,
     schedule: S,
     location: &'static Location<'static>,
-    // lint: expect(module_cycle)
 ) -> (RunnableVariant, async_task::Task<Fut::Output>)
 where
     Fut: Future + 'static,

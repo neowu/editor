@@ -13,7 +13,6 @@ use crate::app::App;
 use crate::app::Entity;
 use crate::element::AnyElement;
 use crate::element::Element;
-use crate::element::GlobalElementId;
 use crate::element::IntoElement;
 use crate::elements::div::InteractiveElement;
 use crate::elements::div::Interactivity;
@@ -35,6 +34,7 @@ use crate::taffy::AvailableSpace;
 use crate::taffy::LayoutId;
 use crate::taffy::MeasureState;
 use crate::window::ElementId;
+use crate::window::GlobalElementId;
 use crate::window::Hitbox;
 use crate::window::Window;
 

@@ -13,9 +13,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use taffy::style;
 
-use crate::app::App;
 use crate::color::Background;
-use crate::color::BackgroundTag;
 use crate::color::Hsla;
 use crate::color::Rgba;
 use crate::color::black;
@@ -41,17 +39,13 @@ use crate::geometry::rems;
 use crate::platform::CursorStyle;
 use crate::scene::BorderStyle;
 use crate::shared_string::SharedString;
-// lint: expect(module_cycle)
-use crate::styled::Styled;
 use crate::text_system::Font;
 use crate::text_system::FontFeatures;
 use crate::text_system::FontStyle;
 use crate::text_system::FontWeight;
+use crate::text_system::StrikethroughStyle;
 use crate::text_system::TextRun;
-// lint: expect(module_cycle)
-use crate::window::Window;
-// lint: expect(module_cycle)
-use crate::window::quad;
+use crate::text_system::UnderlineStyle;
 
 /// The minimum size of a column or row in a grid layout.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Serialize, Deserialize)]
@@ -188,13 +182,6 @@ pub struct Style {
 
     /// The grid location of this element.
     pub grid_location: Option<GridLocation>,
-}
-
-// lint: expect(module_cycle)
-impl Styled for StyleRefinement {
-    fn style(&mut self) -> &mut StyleRefinement {
-        self
-    }
 }
 
 /// The value of the visibility property, similar to the CSS property `visibility`.
@@ -499,67 +486,7 @@ impl Style {
         }
     }
 
-    /// Paints the background of an element styled with this style.
-    pub(crate) fn paint(
-        &self,
-        bounds: Bounds<Pixels>,
-        // lint: expect(module_cycle)
-        window: &mut Window,
-        cx: &mut App,
-        // lint: expect(module_cycle)
-        continuation: impl FnOnce(&mut Window, &mut App),
-    ) {
-        // lint: expect(module_cycle)
-        let rem_size = window.rem_size();
-        let corner_radii = self.corner_radii.to_pixels(rem_size).clamp_radii_for_quad_size(bounds.size);
-
-        // lint: expect(module_cycle)
-        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
-
-        let background_color = self.background.as_ref().map(Fill::color);
-        if background_color.is_some_and(|color| !color.is_transparent()) {
-            let mut border_color = match background_color {
-                Some(color) => match color.tag {
-                    BackgroundTag::Solid | BackgroundTag::PatternSlash | BackgroundTag::Checkerboard => color.solid,
-
-                    BackgroundTag::LinearGradient => color.colors.first().map_or_default(|stop| stop.color),
-                },
-                None => Hsla::default(),
-            };
-            border_color.a = 0.;
-            // lint: expect(module_cycle)
-            window.paint_quad(quad(
-                bounds,
-                corner_radii,
-                background_color.unwrap_or_default(),
-                Edges::default(),
-                border_color,
-                self.border_style,
-            ));
-        }
-
-        // lint: expect(module_cycle)
-        window.paint_inset_shadows(bounds, corner_radii, &self.box_shadow);
-
-        continuation(window, cx);
-
-        if self.is_border_visible() {
-            let border_widths = self.border_widths.to_pixels(rem_size);
-            let mut background = self.border_color.unwrap_or_default();
-            background.a = 0.;
-            // lint: expect(module_cycle)
-            window.paint_quad(quad(
-                bounds,
-                corner_radii,
-                background,
-                border_widths,
-                self.border_color.unwrap_or_default(),
-                self.border_style,
-            ));
-        }
-    }
-
-    fn is_border_visible(&self) -> bool {
+    pub(crate) fn is_border_visible(&self) -> bool {
         self.border_color.is_some_and(|color| !color.is_transparent())
             && self.border_widths.any(|length| !length.is_zero())
     }
@@ -610,29 +537,6 @@ impl Default for Style {
     }
 }
 
-/// The properties that can be applied to an underline.
-#[derive(Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct UnderlineStyle {
-    /// The thickness of the underline.
-    pub thickness: Pixels,
-
-    /// The color of the underline.
-    pub color: Option<Hsla>,
-
-    /// Whether the underline should be wavy, like in a spell checker.
-    pub wavy: bool,
-}
-
-/// The properties that can be applied to a strikethrough.
-#[derive(Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct StrikethroughStyle {
-    /// The thickness of the strikethrough.
-    pub thickness: Pixels,
-
-    /// The color of the strikethrough.
-    pub color: Option<Hsla>,
-}
-
 /// The kinds of fill that can be applied to a shape.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fill {
@@ -642,7 +546,7 @@ pub enum Fill {
 
 impl Fill {
     /// Unwrap this fill into its solid color.
-    const fn color(&self) -> Background {
+    pub(crate) const fn color(&self) -> Background {
         match self {
             Fill::Color(color) => *color,
         }

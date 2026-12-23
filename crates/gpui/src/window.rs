@@ -20,6 +20,7 @@ use std::time::Instant;
 use dispatch::PendingInput;
 use exception::Exception;
 use futures::channel::oneshot;
+use key_dispatch::DispatchTree;
 use raw_window_handle::HandleError;
 use raw_window_handle::HasDisplayHandle;
 use raw_window_handle::HasWindowHandle;
@@ -27,11 +28,9 @@ use refineable::Refineable as _;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
+use tab_stop::TabStopMap;
 
 use crate::action::Action;
-use crate::action_table::ActionTable;
-use crate::action_table::DispatchActionTable;
-// lint: expect(module_cycle)
 use crate::app::AnyTooltip;
 use crate::app::App;
 use crate::app::AppContext as _;
@@ -42,16 +41,14 @@ use crate::app::Entity;
 use crate::app::EntityId;
 use crate::app::EventEmitter;
 use crate::arena::Arena;
+use crate::atlas::PlatformAtlas;
 // lint: expect(module_cycle)
 use crate::element::AnyElement;
-// lint: expect(module_cycle)
-use crate::element::GlobalElementId;
 // lint: expect(module_cycle)
 use crate::element::IntoElement as _;
 // lint: expect(module_cycle)
 use crate::element::Render;
 use crate::executor::Task;
-use crate::frame_stats::FrameStats;
 use crate::geometry::Bounds;
 use crate::geometry::ContentMask;
 use crate::geometry::IsZero as _;
@@ -60,21 +57,17 @@ use crate::geometry::Point;
 use crate::geometry::Size;
 use crate::geometry::point;
 use crate::geometry::px;
-use crate::geometry::size;
 use crate::interactive::KeyEvent;
 use crate::interactive::ModifiersChangedEvent;
 use crate::interactive::MouseEvent;
-use crate::key_dispatch::DispatchNodeId;
-use crate::key_dispatch::DispatchTree;
 use crate::keymap::KeyContext;
-use crate::platform::Capslock;
+use crate::keystroke::Capslock;
+use crate::keystroke::Modifiers;
 use crate::platform::CursorStyle;
+use crate::platform::DEFAULT_WINDOW_SIZE;
+use crate::platform::DispatchEventResult;
 use crate::platform::DisplayId;
-use crate::platform::InputHandler;
-use crate::platform::Modifiers;
-use crate::platform::PlatformAtlas;
 use crate::platform::PlatformDisplay;
-use crate::platform::PlatformInputHandler;
 use crate::platform::PlatformWindow;
 use crate::platform::PromptButton;
 use crate::platform::PromptLevel;
@@ -89,32 +82,35 @@ use crate::style::TextStyle;
 use crate::style::TextStyleRefinement;
 use crate::subscription::SingleSubscriberSet;
 use crate::subscription::Subscription;
-// lint: expect(module_cycle)
-use crate::tab_stop::TabStopMap;
 use crate::taffy::AvailableSpace;
 use crate::taffy::LayoutId;
 use crate::taffy::MeasureState;
 use crate::taffy::TaffyLayoutEngine;
 use crate::text_system::LineLayoutIndex;
 use crate::text_system::WindowTextSystem;
-// lint: expect(module_cycle)
-use crate::ui_snapshot::UiElement;
-// lint: expect(module_cycle)
-use crate::ui_snapshot::UiText;
 use crate::util::post_inc;
 // lint: expect(module_cycle)
 use crate::view::AnyView;
 
+mod action_table;
 mod dispatch;
 mod element_id;
 mod focus;
+mod frame_stats;
 mod handle;
 mod hitbox;
+mod input_handler;
+mod key_dispatch;
 mod paint;
+mod tab_stop;
+mod text;
+mod ui_snapshot;
 
-pub use dispatch::DispatchEventResult;
+pub use action_table::ActionTable;
+pub(crate) use action_table::DispatchActionTable;
 pub use element_id::ElementId;
 pub(crate) use element_id::ElementIdStack;
+pub use element_id::GlobalElementId;
 pub use focus::DismissEvent;
 pub use focus::FocusHandle;
 pub use focus::FocusId;
@@ -122,6 +118,9 @@ pub(crate) use focus::FocusMap;
 pub use focus::Focusable;
 pub use focus::ManagedView;
 pub use focus::WeakFocusHandle;
+pub use frame_stats::DurationSummary;
+pub use frame_stats::FrameStats;
+pub use frame_stats::FrameStatsSummary;
 pub use handle::AnyWindowHandle;
 pub use handle::WindowHandle;
 pub use handle::WindowId;
@@ -130,17 +129,21 @@ pub(crate) use hitbox::HitTest;
 pub use hitbox::Hitbox;
 pub use hitbox::HitboxBehavior;
 pub use hitbox::HitboxId;
+pub use input_handler::InputHandler;
+pub use input_handler::PlatformInputHandler;
+pub use input_handler::UTF16Selection;
+pub(crate) use key_dispatch::DispatchNodeId;
 pub use paint::PaintQuad;
 pub use paint::PaintRecording;
 pub use paint::fill;
 pub use paint::outline;
 pub use paint::quad;
+pub use ui_snapshot::UiElement;
+pub use ui_snapshot::UiText;
 
 /// Re-presents to advance animated sprites (spinners) when nothing else draws; well below display rate since a
 /// spinner can show for minutes while a language server indexes.
 const SPRITE_ANIMATION_FRAME_INTERVAL: Duration = Duration::from_millis(100);
-
-pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(1095.));
 
 /// Represents the two different phases when dispatching events.
 #[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
@@ -398,6 +401,8 @@ impl ArenaClearNeeded {
     }
 }
 
+type MeasureFn = dyn FnMut(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>;
+
 type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 type AnyMouseListener = Box<dyn FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
@@ -447,24 +452,19 @@ struct DeferredDraw {
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     window_active: bool,
-    // lint: expect(module_cycle)
     element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
-    // lint: expect(module_cycle)
     accessed_element_states: Vec<(GlobalElementId, TypeId)>,
     mouse_listeners: Vec<Option<AnyMouseListener>>,
     pub(crate) dispatch_tree: DispatchTree,
-    pub(crate) scene: Scene,
+    scene: Scene,
     hitboxes: Vec<Hitbox>,
     deferred_draws: Vec<DeferredDraw>,
     input_handlers: Vec<Option<PlatformInputHandler>>,
     tooltip_requests: Vec<Option<TooltipRequest>>,
     cursor_styles: Vec<CursorStyleRequest>,
-    // lint: expect(module_cycle)
     pub(crate) tab_stops: TabStopMap,
-    // lint: expect(module_cycle)
-    pub(crate) ui_elements: Vec<UiElement>,
-    // lint: expect(module_cycle)
-    pub(crate) ui_texts: Vec<UiText>,
+    ui_elements: Vec<UiElement>,
+    ui_texts: Vec<UiText>,
 }
 
 #[derive(Clone, Default)]
@@ -506,7 +506,6 @@ impl Frame {
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
 
-            // lint: expect(module_cycle)
             tab_stops: TabStopMap::default(),
             ui_elements: Vec::new(),
             ui_texts: Vec::new(),
@@ -524,7 +523,6 @@ impl Frame {
         self.cursor_styles.clear();
         self.hitboxes.clear();
         self.deferred_draws.clear();
-        // lint: expect(module_cycle)
         self.tab_stops.clear();
         self.ui_elements.clear();
         self.ui_texts.clear();
@@ -605,7 +603,7 @@ pub struct Window {
     rem_size: Pixels,
     rem_size_override_stack: SmallVec<[Pixels; 8]>,
     viewport_size: Size<Pixels>,
-    layout_engine: Option<TaffyLayoutEngine>,
+    layout_engine: Option<TaffyLayoutEngine<Box<MeasureFn>>>,
     // lint: expect(module_cycle)
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
@@ -640,7 +638,7 @@ pub struct Window {
     /// Whether the timer for the next present of the scene's animated sprites is running.
     animation_frame_pending: Rc<Cell<bool>>,
     /// Collected only after `Window::reset_frame_stats`.
-    pub(crate) frame_stats: Option<Box<FrameStats>>,
+    frame_stats: Option<Box<FrameStats>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -718,6 +716,21 @@ enum DrawPhase {
 
 struct ElementStateBox {
     inner: Box<dyn Any>,
+}
+
+impl Bounds<Pixels> {
+    /// Generate a centered bounds for the given display or main display if none is provided.
+    pub fn centered(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Self {
+        let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.main_display());
+
+        display.map_or_else(
+            || Bounds { origin: point(px(0.), px(0.)), size },
+            |display| {
+                let visible_bounds = display.visible_bounds();
+                Bounds::centered_at(visible_bounds.center(), size.min(&visible_bounds.size))
+            },
+        )
+    }
 }
 
 fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
@@ -1194,7 +1207,6 @@ impl Window {
 
     /// Move focus to next tab stop.
     pub fn focus_next(&mut self, cx: &mut App) {
-        // lint: expect(module_cycle)
         if let Some(handle) = self.rendered_frame.tab_stops.next(self.focus.as_ref()) {
             self.focus(&handle, cx);
         }
@@ -1202,7 +1214,6 @@ impl Window {
 
     /// Move focus to previous tab stop.
     pub fn focus_prev(&mut self, cx: &mut App) {
-        // lint: expect(module_cycle)
         if let Some(handle) = self.rendered_frame.tab_stops.prev(self.focus.as_ref()) {
             self.focus(&handle, cx);
         }
@@ -1463,7 +1474,6 @@ impl Window {
 
     /// Acquire a globally unique identifier for the given ElementId.
     /// Only valid for the duration of the provided closure.
-    // lint: expect(module_cycle)
     fn with_global_id<R>(&mut self, element_id: ElementId, f: impl FnOnce(&GlobalElementId, &mut Self) -> R) -> R {
         self.with_id(element_id, |this| {
             let global_id = this.element_id_stack.global_id();
@@ -1971,7 +1981,6 @@ impl Window {
             input_handlers_index: self.next_frame.input_handlers.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
-            // lint: expect(module_cycle)
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             ui_elements_index: self.next_frame.ui_elements.len(),
             ui_texts_index: self.next_frame.ui_texts.len(),
@@ -2001,9 +2010,7 @@ impl Window {
                 .iter()
                 .map(|(id, type_id)| (id.clone(), *type_id)),
         );
-        // lint: expect(module_cycle)
         self.next_frame.tab_stops.replay(
-            // lint: expect(module_cycle)
             &self.rendered_frame.tab_stops.insertion_history[range.start.tab_handle_index..range.end.tab_handle_index],
         );
 
@@ -2186,7 +2193,6 @@ impl Window {
     #[inline(always)]
     pub fn with_element_state<S, R>(
         &mut self,
-        // lint: expect(module_cycle)
         global_id: &GlobalElementId,
         f: impl FnOnce(Option<S>, &mut Self) -> (R, S),
     ) -> R
@@ -2218,7 +2224,6 @@ impl Window {
     /// Outer `None` means no id was provided, inner `None` means not yet initialized.
     pub fn with_optional_element_state<S, R>(
         &mut self,
-        // lint: expect(module_cycle)
         global_id: Option<&GlobalElementId>,
         f: impl FnOnce(Option<Option<S>>, &mut Self) -> (R, Option<S>),
     ) -> R
@@ -2240,10 +2245,8 @@ impl Window {
     #[inline]
     pub(crate) fn with_tab_group<R>(&mut self, index: Option<isize>, f: impl FnOnce(&mut Self) -> R) -> R {
         if let Some(index) = index {
-            // lint: expect(module_cycle)
             self.next_frame.tab_stops.begin_group(index);
             let result = f(self);
-            // lint: expect(module_cycle)
             self.next_frame.tab_stops.end_group();
             result
         } else {
@@ -2319,13 +2322,19 @@ impl Window {
             .expect("layout engine is present outside compute_layout")
             .request_retained_measured_layout(scope, style, rem_size, scale_factor, retain, || {
                 let (state, measure) = new();
-                (state, Box::new(measure) as Box<crate::taffy::MeasureFn>)
+                (state, Box::new(measure) as Box<MeasureFn>)
             })
     }
 
     pub(crate) fn compute_layout(&mut self, layout_id: LayoutId, available_space: Size<AvailableSpace>, cx: &mut App) {
         let mut layout_engine = self.layout_engine.take().expect("compute_layout is not reentrant");
-        layout_engine.compute_layout(layout_id, available_space, self, cx);
+        let scale_factor = self.scale_factor();
+        layout_engine.compute(
+            layout_id,
+            available_space,
+            scale_factor,
+            |measure, known_dimensions, available_space| measure(known_dimensions, available_space, self, cx),
+        );
         self.layout_engine = Some(layout_engine);
     }
 
@@ -2540,10 +2549,8 @@ impl Window {
     #[inline(never)]
     fn take_element_state(
         &mut self,
-        // lint: expect(module_cycle)
         global_id: &GlobalElementId,
         state_type: TypeId,
-        // lint: expect(module_cycle)
     ) -> ((GlobalElementId, TypeId), Option<ElementStateBox>) {
         let key = (global_id.clone(), state_type);
         self.next_frame.accessed_element_states.push(key.clone());
@@ -2555,7 +2562,6 @@ impl Window {
     #[inline(never)]
     fn insert_element_state(
         &mut self,
-        // lint: expect(module_cycle)
         key: (GlobalElementId, TypeId),
         state: ElementStateBox,
     ) -> Option<ElementStateBox> {

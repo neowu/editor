@@ -2,7 +2,7 @@
 
 How a view declares the actions it handles, how an action reaches a handler,
 and how the app knows which actions are available. Read the code for details
-(`gpui::ActionTable`, `gpui::key_dispatch`, `workspace::WorkspaceActions`,
+(`gpui::ActionTable`, `gpui::window::key_dispatch`, `workspace::WorkspaceActions`,
 `editor::element::actions`).
 
 ## Decision

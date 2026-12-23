@@ -12,20 +12,17 @@ use smallvec::SmallVec;
 
 use crate::action::Action;
 use crate::action::ActionRegistry;
-use crate::action_table::DispatchActionTable;
 use crate::app::App;
 use crate::app::EntityId;
 use crate::interactive::ModifiersChangedEvent;
 use crate::keymap::KeyBinding;
 use crate::keymap::KeyContext;
 use crate::keymap::Keymap;
-use crate::platform::Keystroke;
-// lint: expect(module_cycle)
+use crate::keystroke::Keystroke;
 use crate::window::DispatchPhase;
-// lint: expect(module_cycle)
-use crate::window::FocusId;
-// lint: expect(module_cycle)
 use crate::window::Window;
+use crate::window::action_table::DispatchActionTable;
+use crate::window::focus::FocusId;
 
 /// ID of a node within `DispatchTree`. Note that these are **not** stable between frames, and so a
 /// `DispatchNodeId` should only be used with the `DispatchTree` that provided it.
@@ -37,7 +34,6 @@ pub(crate) struct DispatchTree {
     pub(crate) context_stack: Vec<KeyContext>,
     view_stack: Vec<EntityId>,
     nodes: Vec<DispatchNode>,
-    // lint: expect(module_cycle)
     focusable_node_ids: FxHashMap<FocusId, DispatchNodeId>,
     view_node_ids: FxHashMap<EntityId, DispatchNodeId>,
     keymap: Rc<RefCell<Keymap>>,
@@ -46,13 +42,10 @@ pub(crate) struct DispatchTree {
 
 #[derive(Default)]
 pub(crate) struct DispatchNode {
-    // lint: expect(module_cycle)
     pub(crate) key_listeners: Vec<KeyListener>,
     pub(crate) action_tables: Vec<DispatchActionTable>,
-    // lint: expect(module_cycle)
     pub(crate) modifiers_changed_listeners: Vec<ModifiersChangedListener>,
     pub(crate) context: Option<KeyContext>,
-    // lint: expect(module_cycle)
     focus_id: Option<FocusId>,
     view_id: Option<EntityId>,
     parent: Option<DispatchNodeId>,
@@ -88,9 +81,7 @@ pub(crate) struct DispatchResult {
     pub(crate) to_replay: SmallVec<[Replay; 1]>,
 }
 
-// lint: expect(module_cycle)
 type KeyListener = Rc<dyn Fn(&dyn Any, DispatchPhase, &mut Window, &mut App)>;
-// lint: expect(module_cycle)
 type ModifiersChangedListener = Rc<dyn Fn(&ModifiersChangedEvent, &mut Window, &mut App)>;
 
 impl DispatchTree {
@@ -169,7 +160,6 @@ impl DispatchTree {
         self.context_stack.push(context);
     }
 
-    // lint: expect(module_cycle)
     pub(crate) fn set_focus_id(&mut self, focus_id: FocusId) {
         let node_id = *self.node_stack.last().expect("node stack is non-empty");
         self.nodes[node_id.0].focus_id = Some(focus_id);
@@ -218,7 +208,6 @@ impl DispatchTree {
         &mut self,
         old_range: Range<usize>,
         source: &mut Self,
-        // lint: expect(module_cycle)
         focus: Option<FocusId>,
     ) -> ReusedSubtree {
         let new_range = self.nodes.len()..self.nodes.len() + old_range.len();
@@ -265,12 +254,10 @@ impl DispatchTree {
         self.nodes.truncate(index);
     }
 
-    // lint: expect(module_cycle)
     pub(crate) fn on_key_event(&mut self, listener: KeyListener) {
         self.active_node().key_listeners.push(listener);
     }
 
-    // lint: expect(module_cycle)
     pub(crate) fn on_modifiers_changed(&mut self, listener: ModifiersChangedListener) {
         self.active_node().modifiers_changed_listeners.push(listener);
     }
@@ -279,7 +266,6 @@ impl DispatchTree {
         self.active_node().action_tables.push(table);
     }
 
-    // lint: expect(module_cycle)
     pub(crate) fn focus_contains(&self, parent: FocusId, child: FocusId) -> bool {
         if parent == child {
             return true;
@@ -439,9 +425,7 @@ impl DispatchTree {
         dispatch_path
     }
 
-    // lint: expect(module_cycle)
     pub(crate) fn focus_path(&self, focus_id: FocusId) -> SmallVec<[FocusId; 8]> {
-        // lint: expect(module_cycle)
         let mut focus_path: SmallVec<[FocusId; 8]> = SmallVec::new();
         let mut current_node_id = self.focusable_node_ids.get(&focus_id).copied();
         while let Some(node_id) = current_node_id {
@@ -471,7 +455,6 @@ impl DispatchTree {
         &mut self.nodes[active_node_id.0]
     }
 
-    // lint: expect(module_cycle)
     pub(crate) fn focusable_node_id(&self, target: FocusId) -> Option<DispatchNodeId> {
         self.focusable_node_ids.get(&target).copied()
     }

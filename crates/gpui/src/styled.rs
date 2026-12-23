@@ -17,7 +17,6 @@ use crate::style::FlexWrap;
 use crate::style::GridTemplate;
 use crate::style::GridTemplateMinSize;
 use crate::style::JustifyContent;
-use crate::style::StrikethroughStyle;
 use crate::style::StyleRefinement;
 use crate::style::TextAlign;
 use crate::style::TextOverflow;
@@ -27,6 +26,7 @@ use crate::text_system::Font;
 use crate::text_system::FontFeatures;
 use crate::text_system::FontStyle;
 use crate::text_system::FontWeight;
+use crate::text_system::StrikethroughStyle;
 const ELLIPSIS: SharedString = SharedString::new_static("…");
 
 /// A trait for elements that can be styled.
@@ -430,6 +430,12 @@ pub trait Styled: Sized {
     /// Sets the grid columns with max-content maximum sizing for content-based column widths.
     fn grid_cols_max_content(mut self, cols: u16) -> Self {
         self.style().grid_cols = Some(GridTemplate { repeat: cols, min_size: GridTemplateMinSize::MaxContent });
+        self
+    }
+}
+
+impl Styled for StyleRefinement {
+    fn style(&mut self) -> &mut StyleRefinement {
         self
     }
 }

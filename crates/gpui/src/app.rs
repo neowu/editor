@@ -50,25 +50,22 @@ use crate::executor::Task;
 use crate::geometry::Bounds;
 use crate::geometry::Pixels;
 use crate::geometry::Point;
-use crate::global::Global;
 use crate::keymap::KeyBinding;
 use crate::keymap::Keymap;
+use crate::keystroke::Keystroke;
 use crate::platform::ClipboardItem;
 use crate::platform::CursorStyle;
 use crate::platform::DisplayId;
-use crate::platform::Keystroke;
 use crate::platform::Menu;
 use crate::platform::MenuItem;
 use crate::platform::PathPromptOptions;
 use crate::platform::Platform;
 use crate::platform::PlatformDisplay;
 use crate::platform::WindowAppearance;
-use crate::platform::init_app_menus;
 use crate::subscription::SingleSubscriberSet;
 use crate::subscription::SubscriberSet;
 use crate::subscription::Subscription;
 use crate::svg_renderer::SvgRenderer;
-// lint: expect(module_cycle)
 use crate::taffy::LayoutId;
 use crate::text_system::TextSystem;
 use crate::util::TypeIdHashBuilder;
@@ -92,6 +89,7 @@ use crate::window::WindowInvalidator;
 mod async_context;
 mod context;
 mod entity_map;
+mod global;
 
 pub use async_context::AsyncApp;
 pub use async_context::AsyncWindowContext;
@@ -104,6 +102,10 @@ pub(crate) use entity_map::EntityMap;
 pub(crate) use entity_map::Lease;
 pub(crate) use entity_map::Slot;
 pub use entity_map::WeakEntity;
+pub use global::BorrowAppContext;
+pub use global::Global;
+pub use global::ReadGlobal;
+pub use global::UpdateGlobal;
 
 /// The duration for which native applications wait for futures returned from
 /// [Context::on_app_quit] before fully quitting.
@@ -226,7 +228,6 @@ pub struct App {
     // below is plain data, the drop order is insignificant here
     pending_notifications: FxHashSet<EntityId>,
     pending_global_notifications: HashSet<TypeId, TypeIdHashBuilder>,
-    // lint: expect(module_cycle)
     pub(crate) layout_id_buffer: Vec<LayoutId>, // We recycle this memory across layout requests.
     pub(crate) propagate_event: bool,
     pub(crate) ui_snapshots: bool,
@@ -403,7 +404,7 @@ impl App {
     }
 
     #[inline(always)]
-    pub(crate) fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
+    fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
         self.start_update();
         let result = update(self);
         self.finish_update();
@@ -892,8 +893,8 @@ impl App {
         callback(self);
     }
 
-    // lint: expect(module_cycle)
     #[expect(clippy::needless_pass_by_value, reason = "gpui handles are passed by value")]
+    // lint: expect(module_cycle)
     fn apply_entity_created_effect(&mut self, entity: AnyEntity, tid: TypeId, window: Option<WindowId>) {
         // Seed from the creation context so `with_window` resolves before the entity is first rendered.
         if let Some(id) = window {
@@ -1048,7 +1049,7 @@ impl App {
 
     /// Move the global of the given type to the stack.
     #[track_caller]
-    pub(crate) fn lease_global<G: Global>(&mut self) -> GlobalLease<G> {
+    fn lease_global<G: Global>(&mut self) -> GlobalLease<G> {
         GlobalLease::new(
             self.globals_by_type
                 .remove(&TypeId::of::<G>())
@@ -1057,7 +1058,7 @@ impl App {
     }
 
     /// Restore the global of the given type after it is moved to the stack.
-    pub(crate) fn end_global_lease<G: Global>(&mut self, lease: GlobalLease<G>) {
+    fn end_global_lease<G: Global>(&mut self, lease: GlobalLease<G>) {
         let global_type = TypeId::of::<G>();
 
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
@@ -1194,7 +1195,7 @@ impl App {
 
     /// Checks if the given action is bound in the current context, as defined by the app's current focus,
     /// the bindings in the element tree, and any global action listeners.
-    pub(crate) fn is_action_available(&mut self, action: &dyn Action) -> bool {
+    fn is_action_available(&mut self, action: &dyn Action) -> bool {
         self.active_window()
             // lint: expect(module_cycle)
             .and_then(|window| window.update(self, |_, window, cx| window.is_action_available(action, cx)).ok())
@@ -1574,7 +1575,7 @@ impl Debug for Effect {
 }
 
 /// Wraps a global variable value during `update_global` while the value has been moved to the stack.
-pub(crate) struct GlobalLease<G: Global> {
+struct GlobalLease<G: Global> {
     global: Box<dyn Any>,
     global_type: PhantomData<G>,
 }
@@ -1795,3 +1796,19 @@ pub trait VisualContext: AppContext {
 /// A trait for tying together the types of a GPUI entity and the events it can
 /// emit.
 pub trait EventEmitter<E: Any>: 'static {}
+
+fn init_app_menus(platform: &dyn Platform, cx: &App) {
+    platform.on_validate_app_menu_command(Box::new({
+        let cx = cx.to_async();
+        move |action| cx.app.upgrade().is_some_and(|app| app.borrow_mut().update(|cx| cx.is_action_available(action)))
+    }));
+
+    platform.on_app_menu_action(Box::new({
+        let cx = cx.to_async();
+        move |action| {
+            if let Some(app) = cx.app.upgrade() {
+                app.borrow_mut().update(|cx| cx.dispatch_action(action));
+            }
+        }
+    }));
+}

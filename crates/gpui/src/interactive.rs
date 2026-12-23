@@ -9,9 +9,9 @@ use crate::geometry::Bounds;
 use crate::geometry::Pixels;
 use crate::geometry::Point;
 use crate::geometry::point;
-use crate::platform::Capslock;
-use crate::platform::Keystroke;
-use crate::platform::Modifiers;
+use crate::keystroke::Capslock;
+use crate::keystroke::Keystroke;
+use crate::keystroke::Modifiers;
 
 /// An event from a platform input source.
 pub trait InputEvent: 'static {}

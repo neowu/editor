@@ -11,10 +11,10 @@ use smallvec::SmallVec;
 use crate::app::App;
 use crate::element::AnyElement;
 use crate::element::Element;
-use crate::element::GlobalElementId;
 use crate::element::IntoElement;
 use crate::element::ParentElement;
 use crate::window::ElementId;
+use crate::window::GlobalElementId;
 use crate::window::Window;
 
 /// An animation that can be applied to an element.

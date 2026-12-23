@@ -20,12 +20,13 @@ use crate::interactive::ModifiersChangedEvent;
 use crate::interactive::MouseMoveEvent;
 use crate::interactive::MouseUpEvent;
 use crate::interactive::PlatformInput;
-use crate::key_dispatch::DispatchNodeId;
-use crate::key_dispatch::Replay;
 use crate::keymap::KeyBinding;
 use crate::keymap::KeyContext;
-use crate::platform::Keystroke;
-use crate::platform::Modifiers;
+use crate::keystroke::Keystroke;
+use crate::keystroke::Modifiers;
+use crate::platform::DispatchEventResult;
+use crate::window::key_dispatch::DispatchNodeId;
+use crate::window::key_dispatch::Replay;
 
 const PENDING_INPUT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -34,12 +35,6 @@ pub(super) struct PendingInput {
     keystrokes: SmallVec<[Keystroke; 1]>,
     focus: Option<FocusId>,
     timeout: Option<Task<()>>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DispatchEventResult {
-    pub propagate: bool,
-    default_prevented: bool,
 }
 
 impl FocusHandle {

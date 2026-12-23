@@ -17,6 +17,7 @@ use exception::exception;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
 use parking_lot::RwLockUpgradableReadGuard;
+use refineable::Refineable;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde::Serialize;
@@ -31,13 +32,7 @@ use crate::geometry::Point;
 use crate::geometry::Size;
 use crate::geometry::point;
 use crate::geometry::px;
-// lint: expect(module_cycle)
-use crate::platform::PlatformTextSystem;
 use crate::shared_string::SharedString;
-// lint: expect(module_cycle)
-use crate::style::StrikethroughStyle;
-// lint: expect(module_cycle)
-use crate::style::UnderlineStyle;
 
 mod font_features;
 mod line;
@@ -84,9 +79,33 @@ pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) 
     padding_top + ascent + descent * UNDERLINE_DESCENT_OFFSET_FACTOR
 }
 
+pub trait PlatformTextSystem: Send + Sync {
+    /// Get the font ID for a font descriptor.
+    fn font_id(&self, descriptor: &Font) -> Result<FontId, Exception>;
+    /// Get metrics for a font.
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics;
+    /// Get the advance width for a glyph.
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>, Exception>;
+    /// Get the glyph ID for a character.
+    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
+    /// Get raster bounds for a glyph.
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>, Exception>;
+    /// Rasterize a glyph.
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>), Exception>;
+    /// Layout a line of text with the given font runs.
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
+    /// Returns the dilation level to use for a glyph painted in the given color.
+    fn glyph_dilation_for_color(&self, _color: Hsla) -> u8 {
+        0
+    }
+}
+
 /// The GPUI text rendering sub system.
 pub struct TextSystem {
-    // lint: expect(module_cycle)
     platform: Arc<dyn PlatformTextSystem>,
     font_ids_by_font: RwLock<FxHashMap<Font, Result<FontId, Exception>>>,
     font_metrics: RwLock<FxHashMap<FontId, FontMetrics>>,
@@ -98,7 +117,6 @@ pub struct TextSystem {
 
 impl TextSystem {
     /// Create a new TextSystem with the given platform text system.
-    // lint: expect(module_cycle)
     pub(crate) fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
         TextSystem {
             platform: platform_text_system,
@@ -117,7 +135,6 @@ impl TextSystem {
         if let Some(font_id) = font_id {
             font_id
         } else {
-            // lint: expect(module_cycle)
             let font_id = self.platform.font_id(font);
             self.font_ids_by_font.write().insert(font.clone(), font_id.clone());
             font_id
@@ -152,7 +169,7 @@ impl TextSystem {
     }
 
     /// Smallest rectangle enclosing all of the font's glyphs superimposed.
-    fn bounding_box(&self, font_id: FontId, font_size: Pixels) -> Bounds<Pixels> {
+    pub(crate) fn bounding_box(&self, font_id: FontId, font_size: Pixels) -> Bounds<Pixels> {
         self.read_metrics(font_id, |metrics| metrics.bounding_box(font_size))
     }
 
@@ -160,10 +177,8 @@ impl TextSystem {
     pub fn advance(&self, font_id: FontId, font_size: Pixels, ch: char) -> Result<Size<Pixels>, Exception> {
         let glyph_id = self
             .platform
-            // lint: expect(module_cycle)
             .glyph_for_char(font_id, ch)
             .ok_or_else(|| exception!("glyph not found for character '{ch}'"))?;
-        // lint: expect(module_cycle)
         let result = self.platform.advance(font_id, glyph_id)? / self.units_per_em(font_id) as f32;
 
         Ok(result * font_size)
@@ -174,7 +189,6 @@ impl TextSystem {
     pub fn layout_width(&self, font_id: FontId, font_size: Pixels, ch: char) -> Pixels {
         let mut buffer = [0; 4];
         let buffer = ch.encode_utf8(&mut buffer);
-        // lint: expect(module_cycle)
         self.platform.layout_line(buffer, font_size, &[FontRun { len: buffer.len(), font_id }]).width
     }
 
@@ -220,7 +234,6 @@ impl TextSystem {
             read(metrics)
         } else {
             let mut lock = RwLockUpgradableReadGuard::upgrade(lock);
-            // lint: expect(module_cycle)
             let metrics = lock.entry(font_id).or_insert_with(|| self.platform.font_metrics(font_id));
             read(metrics)
         }
@@ -243,7 +256,6 @@ impl TextSystem {
             Ok(*bounds)
         } else {
             let mut raster_bounds = RwLockUpgradableReadGuard::upgrade(raster_bounds);
-            // lint: expect(module_cycle)
             let bounds = self.platform.glyph_raster_bounds(params)?;
             raster_bounds.insert(params.clone(), bounds);
             Ok(bounds)
@@ -255,13 +267,11 @@ impl TextSystem {
         params: &RenderGlyphParams,
     ) -> Result<(Size<DevicePixels>, Vec<u8>), Exception> {
         let raster_bounds = self.raster_bounds(params)?;
-        // lint: expect(module_cycle)
         self.platform.rasterize_glyph(params, raster_bounds)
     }
 
     /// Returns the dilation level to use for a glyph painted in the given color.
     pub(crate) fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
-        // lint: expect(module_cycle)
         self.platform.glyph_dilation_for_color(color)
     }
 }
@@ -540,7 +550,7 @@ fn decoration_runs(runs: &[TextRun]) -> SmallVec<[DecorationRun; 1]> {
 }
 
 /// One placeholder glyph per character at `advance` steps, and the line's width.
-fn monospace_glyphs(text: &str, advance: Pixels) -> (Vec<ShapedGlyph>, Pixels) {
+pub(crate) fn monospace_glyphs(text: &str, advance: Pixels) -> (Vec<ShapedGlyph>, Pixels) {
     let mut glyphs: Vec<ShapedGlyph> = Vec::with_capacity(text.len());
     glyphs.extend(text.char_indices().enumerate().map(|(column, (index, _))| ShapedGlyph {
         id: GlyphId(0),
@@ -653,6 +663,29 @@ impl Display for FontStyle {
     }
 }
 
+/// The properties that can be applied to an underline.
+#[derive(Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct UnderlineStyle {
+    /// The thickness of the underline.
+    pub thickness: Pixels,
+
+    /// The color of the underline.
+    pub color: Option<Hsla>,
+
+    /// Whether the underline should be wavy, like in a spell checker.
+    pub wavy: bool,
+}
+
+/// The properties that can be applied to a strikethrough.
+#[derive(Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StrikethroughStyle {
+    /// The thickness of the strikethrough.
+    pub thickness: Pixels,
+
+    /// The color of the strikethrough.
+    pub color: Option<Hsla>,
+}
+
 /// A styled run of text, for use in [`crate::TextLayout`].
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TextRun {
@@ -665,10 +698,8 @@ pub struct TextRun {
     /// The background color (if any).
     pub background_color: Option<Hsla>,
     /// The underline style (if any).
-    // lint: expect(module_cycle)
     pub underline: Option<UnderlineStyle>,
     /// The strikethrough style (if any).
-    // lint: expect(module_cycle)
     pub strikethrough: Option<StrikethroughStyle>,
 }
 

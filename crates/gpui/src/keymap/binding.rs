@@ -7,10 +7,10 @@ use smallvec::SmallVec;
 
 use crate::action::Action;
 use crate::keymap::context::KeyBindingContextPredicate;
-use crate::platform::AsKeystroke;
-use crate::platform::InvalidKeystrokeError;
-use crate::platform::KeybindingKeystroke;
-use crate::platform::Keystroke;
+use crate::keystroke::AsKeystroke;
+use crate::keystroke::InvalidKeystrokeError;
+use crate::keystroke::KeybindingKeystroke;
+use crate::keystroke::Keystroke;
 
 /// A keybinding and its associated metadata, from the keymap.
 pub struct KeyBinding {

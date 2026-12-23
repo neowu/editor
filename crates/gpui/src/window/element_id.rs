@@ -4,7 +4,8 @@ use std::fmt::Debug;
 use std::fmt::Display;
 use std::fmt::Formatter;
 use std::hash::Hash;
-use std::ops;
+use std::hash::Hasher;
+use std::ops::Deref;
 use std::path;
 use std::sync::Arc;
 
@@ -15,8 +16,6 @@ use smallvec::SmallVec;
 use super::focus::FocusHandle;
 use super::focus::FocusId;
 use crate::app::EntityId;
-// lint: expect(module_cycle)
-use crate::element::GlobalElementId;
 use crate::shared_string::SharedString;
 
 /// Element ids root first, with each prefix's hash alongside, so a [`GlobalElementId`] needn't
@@ -29,8 +28,7 @@ pub(crate) struct ElementIdStack {
 
 impl ElementIdStack {
     pub(crate) fn push(&mut self, id: ElementId) {
-        // lint: expect(module_cycle)
-        self.hashes.push(crate::extend_path_hash(self.hash(), &id));
+        self.hashes.push(extend_path_hash(self.hash(), &id));
         self.ids.push(id);
     }
 
@@ -46,22 +44,92 @@ impl ElementIdStack {
 
     /// The hash of the whole path on the stack.
     pub(crate) fn hash(&self) -> u64 {
-        // lint: expect(module_cycle)
-        self.hashes.last().copied().unwrap_or(crate::EMPTY_PATH_HASH)
+        self.hashes.last().copied().unwrap_or(EMPTY_PATH_HASH)
     }
 
-    // lint: expect(module_cycle)
     pub(crate) fn global_id(&self) -> GlobalElementId {
-        // lint: expect(module_cycle)
         GlobalElementId::with_hash(&self.ids, self.hash())
     }
 }
 
-impl ops::Deref for ElementIdStack {
+impl Deref for ElementIdStack {
     type Target = [ElementId];
 
     fn deref(&self) -> &Self::Target {
         &self.ids
+    }
+}
+
+/// The path hash is computed once at build: each id is looked up in two frames' state maps and recorded per draw,
+/// and re-hashing the whole path every time was a visible share of a frame on deep trees.
+#[derive(Clone, Debug)]
+pub struct GlobalElementId {
+    ids: Arc<[ElementId]>,
+    hash: u64,
+}
+
+/// Path hashes are folded from this with [`extend_path_hash`], so the window keeps each id-stack prefix's hash
+/// and never re-hashes a path.
+const EMPTY_PATH_HASH: u64 = 0;
+
+/// The hash of the path `prefix` + `id`, given the hash of `prefix`.
+fn extend_path_hash(prefix: u64, id: &ElementId) -> u64 {
+    use std::hash::Hash as _;
+    use std::hash::Hasher as _;
+    let mut hasher = rustc_hash::FxHasher::with_seed(prefix as usize);
+    id.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl GlobalElementId {
+    fn new(ids: &[ElementId]) -> Self {
+        let hash = ids.iter().fold(EMPTY_PATH_HASH, extend_path_hash);
+        Self::with_hash(ids, hash)
+    }
+
+    /// `ids` with its hash already known, as the window's id stack keeps it.
+    fn with_hash(ids: &[ElementId], hash: u64) -> Self {
+        Self { ids: Arc::from(ids), hash }
+    }
+}
+
+impl Default for GlobalElementId {
+    fn default() -> Self {
+        Self::new(&[])
+    }
+}
+
+impl Deref for GlobalElementId {
+    type Target = [ElementId];
+
+    fn deref(&self) -> &Self::Target {
+        &self.ids
+    }
+}
+
+impl PartialEq for GlobalElementId {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && (Arc::ptr_eq(&self.ids, &other.ids) || self.ids == other.ids)
+    }
+}
+
+impl Eq for GlobalElementId {}
+
+impl Hash for GlobalElementId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl Display for GlobalElementId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        for (i, element_id) in self.ids.iter().enumerate() {
+            if i > 0 {
+                write!(f, ".")?;
+            }
+            write!(f, "{element_id}")?;
+        }
+        Ok(())
     }
 }
 

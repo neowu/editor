@@ -29,11 +29,6 @@ use serde::de;
 use taffy::prelude::TaffyGridLine as _;
 use taffy::prelude::TaffyGridSpan as _;
 
-// lint: expect(module_cycle)
-use crate::app::App;
-// lint: expect(module_cycle)
-use crate::platform::DisplayId;
-
 /// Axis in a 2D cartesian space.
 #[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum Axis {
@@ -438,22 +433,6 @@ pub struct Bounds<T: Clone + Debug + Default + PartialEq> {
 }
 
 impl Bounds<Pixels> {
-    /// Generate a centered bounds for the given display or main display if none is provided.
-    // lint: expect(module_cycle)
-    pub fn centered(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Self {
-        // lint: expect(module_cycle)
-        let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.main_display());
-
-        display.map_or_else(
-            || Bounds { origin: point(px(0.), px(0.)), size },
-            |display| {
-                // lint: expect(module_cycle)
-                let visible_bounds = display.visible_bounds();
-                Bounds::centered_at(visible_bounds.center(), size.min(&visible_bounds.size))
-            },
-        )
-    }
-
     /// Scales origin and size by the display's scale factor.
     pub(crate) fn scale(&self, factor: f32) -> Bounds<ScaledPixels> {
         Bounds { origin: self.origin.scale(factor), size: self.size.scale(factor) }
@@ -502,7 +481,7 @@ where
     }
 
     /// Creates a new bounds centered at the given point.
-    fn centered_at(center: Point<T>, size: Size<T>) -> Self {
+    pub(crate) fn centered_at(center: Point<T>, size: Size<T>) -> Self {
         let origin = Point { x: center.x - size.width.half(), y: center.y - size.height.half() };
         Self::new(origin, size)
     }
@@ -1542,10 +1521,8 @@ impl Rems {
         self * rem_size
     }
     /// Convert from pixels to Rem.
-    // lint: expect(module_cycle)
-    pub fn from_pixels(length: Pixels, window: &crate::Window) -> Self {
-        // lint: expect(module_cycle)
-        Self(length / window.rem_size())
+    pub fn from_pixels(length: Pixels, rem_size: Pixels) -> Self {
+        Self(length / rem_size)
     }
 }
 
@@ -2644,5 +2621,11 @@ mod tests {
             -DefiniteLength::Absolute(AbsoluteLength::Pixels(px(1.0))),
             DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) if p == px(-1.0)
         ));
+    }
+
+    #[test]
+    fn rems_from_pixels_inverts_to_pixels() {
+        assert_eq!(Rems::from_pixels(px(24.), px(16.)), rems(1.5));
+        assert_eq!(Rems::from_pixels(px(24.), px(16.)).to_pixels(px(16.)), px(24.));
     }
 }

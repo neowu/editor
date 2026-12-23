@@ -1,27 +1,19 @@
-use std::f32::consts::TAU;
 use std::time::Duration;
 
 use crate::app::App;
 use crate::element::Element;
-use crate::element::GlobalElementId;
 use crate::element::IntoElement;
 use crate::elements::div::InteractiveElement;
 use crate::elements::div::Interactivity;
 use crate::geometry::Bounds;
 use crate::geometry::Pixels;
-use crate::geometry::Point;
-use crate::geometry::Radians;
-use crate::geometry::Size;
-use crate::geometry::point;
-use crate::geometry::px;
-use crate::geometry::radians;
-use crate::geometry::size;
 use crate::scene::SpriteAnimation;
-use crate::scene::TransformationMatrix;
+use crate::scene::Transformation;
 use crate::shared_string::SharedString;
 use crate::style::StyleRefinement;
 use crate::styled::Styled;
 use crate::taffy::LayoutId;
+use crate::window::GlobalElementId;
 use crate::window::Hitbox;
 use crate::window::Window;
 
@@ -148,38 +140,5 @@ impl Styled for Svg {
 impl InteractiveElement for Svg {
     fn interactivity(&mut self) -> &mut Interactivity {
         &mut self.interactivity
-    }
-}
-
-/// A transformation to apply to an SVG element.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Transformation {
-    scale: Size<f32>,
-    translate: Point<Pixels>,
-    rotate: Radians,
-}
-
-impl Default for Transformation {
-    fn default() -> Self {
-        Self { scale: size(1.0, 1.0), translate: point(px(0.0), px(0.0)), rotate: radians(0.0) }
-    }
-}
-
-impl Transformation {
-    /// This transformation turned clockwise by as much of a full turn as `elapsed` is into `period`.
-    pub(crate) fn turned(self, period: Duration, elapsed: Duration) -> Self {
-        // Reduce modulo the period before f32 conversion, which loses sub-second precision at scale.
-        let turn =
-            Duration::from_nanos((elapsed.as_nanos() % period.as_nanos()) as u64).as_secs_f32() / period.as_secs_f32();
-        Self { rotate: radians(self.rotate.0 + TAU * turn), ..self }
-    }
-
-    pub(crate) fn into_matrix(self, center: Point<Pixels>, scale_factor: f32) -> TransformationMatrix {
-        //Note: if you read this as a sequence of matrix multiplications, start from the bottom
-        TransformationMatrix::unit()
-            .translate(center.scale(scale_factor) + self.translate.scale(scale_factor))
-            .rotate(self.rotate)
-            .scale(self.scale)
-            .translate(center.scale(-scale_factor))
     }
 }

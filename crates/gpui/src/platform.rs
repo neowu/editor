@@ -1,85 +1,53 @@
-use std::borrow::Cow;
-use std::collections::hash_map::Entry;
 use std::fmt;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::hash::Hasher;
-use std::ops;
-use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_task::Runnable;
 use exception::Exception;
 use exception::exception;
 use futures::channel::oneshot;
 use raw_window_handle::HasDisplayHandle;
 use raw_window_handle::HasWindowHandle;
-use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::action::Action;
-// lint: expect(module_cycle)
-use crate::app::App;
-// lint: expect(module_cycle)
-use crate::app::AsyncWindowContext;
-use crate::assets::RenderImageParams;
-use crate::color::Hsla;
+use crate::atlas::PlatformAtlas;
 use crate::executor::BackgroundExecutor;
 use crate::executor::ForegroundExecutor;
-use crate::executor::Priority;
 use crate::geometry::Bounds;
-use crate::geometry::DevicePixels;
 use crate::geometry::Pixels;
 use crate::geometry::Point;
 use crate::geometry::Size;
 use crate::geometry::point;
 use crate::geometry::px;
-// lint: expect(module_cycle)
+use crate::geometry::size;
 use crate::interactive::PlatformInput;
-// lint: expect(module_cycle)
 use crate::keymap::Keymap;
-// lint: expect(module_cycle)
+use crate::keystroke::Capslock;
+use crate::keystroke::Modifiers;
 use crate::scene::Scene;
 use crate::shared_string::SharedString;
-use crate::svg_renderer::RenderSvgParams;
-use crate::text_system::Font;
-use crate::text_system::FontId;
-use crate::text_system::FontMetrics;
-use crate::text_system::FontRun;
-use crate::text_system::GlyphId;
-use crate::text_system::LineLayout;
-use crate::text_system::RenderGlyphParams;
+use crate::text_system::PlatformTextSystem;
 // lint: expect(module_cycle)
 use crate::window::AnyWindowHandle;
 // lint: expect(module_cycle)
-use crate::window::DEFAULT_WINDOW_SIZE;
-// lint: expect(module_cycle)
-use crate::window::DispatchEventResult;
-// lint: expect(module_cycle)
-use crate::window::FocusId;
-// lint: expect(module_cycle)
-use crate::window::Window;
+use crate::window::PlatformInputHandler;
 
 mod app_menu;
-mod keystroke;
 
 pub use app_menu::Menu;
 pub use app_menu::MenuItem;
 pub use app_menu::OsAction;
 pub use app_menu::OsMenu;
 pub use app_menu::SystemMenuType;
-pub(crate) use app_menu::init_app_menus;
-pub(crate) use keystroke::AsKeystroke;
-pub use keystroke::Capslock;
-pub use keystroke::InvalidKeystrokeError;
-pub use keystroke::KeybindingKeystroke;
-pub use keystroke::Keystroke;
-pub use keystroke::Modifiers;
+
+pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(1095.));
 
 /// Whether frames are presented (`NSWindow.occlusionState`), not shown/hidden state: fully covered,
 /// minimized, on another Space or a sleeping display is `Hidden`; partly covered is `Visible`.
@@ -166,9 +134,7 @@ pub trait Platform: 'static {
     /// Registers the callback invoked with a notification's id when the user clicks it.
     fn on_notification_clicked(&self, callback: Box<dyn FnMut(String)>);
 
-    // lint: expect(module_cycle)
     fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap);
-    // lint: expect(module_cycle)
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap);
     fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>);
     fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>);
@@ -216,7 +182,6 @@ pub trait PlatformDisplay: Debug {
     fn default_bounds(&self) -> Bounds<Pixels> {
         let bounds = self.bounds();
         let center = bounds.center();
-        // lint: expect(module_cycle)
         let clipped_window_size = DEFAULT_WINDOW_SIZE.min(&bounds.size);
 
         let offset = clipped_window_size / 2.0;
@@ -262,6 +227,12 @@ pub struct RequestFrameOptions {
     pub(crate) force_render: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DispatchEventResult {
+    pub propagate: bool,
+    pub(crate) default_prevented: bool,
+}
+
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
     fn window_bounds(&self) -> WindowBounds;
@@ -273,7 +244,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn mouse_position(&self) -> Point<Pixels>;
     fn modifiers(&self) -> Modifiers;
     fn capslock(&self) -> Capslock;
+    // lint: expect(module_cycle)
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler);
+    // lint: expect(module_cycle)
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler>;
     fn prompt(
         &self,
@@ -297,7 +270,6 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         None
     }
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
-    // lint: expect(module_cycle)
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
     /// Only transitions are reported; runs on the main thread outside any window update.
@@ -309,9 +281,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
-    // lint: expect(module_cycle)
     fn draw(&self, scene: &Scene);
-    // lint: expect(module_cycle)
     fn render_to_image(&self, _scene: &Scene) -> Result<image::RgbaImage, Exception> {
         Err(exception!("rendering a window to an image is not supported on this platform"))
     }
@@ -330,495 +300,6 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
 
     fn start_window_move(&self) {}
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
-}
-
-pub type RunnableVariant = Runnable;
-
-/// Dispatches executor tasks through the platform's threads and timers.
-pub trait PlatformDispatcher: Send + Sync {
-    fn is_main_thread(&self) -> bool;
-    fn dispatch(&self, runnable: RunnableVariant, priority: Priority);
-    fn dispatch_on_main_thread(&self, runnable: RunnableVariant);
-    fn dispatch_after(&self, duration: Duration, runnable: RunnableVariant);
-}
-
-pub trait PlatformTextSystem: Send + Sync {
-    /// Get the font ID for a font descriptor.
-    fn font_id(&self, descriptor: &Font) -> Result<FontId, Exception>;
-    /// Get metrics for a font.
-    fn font_metrics(&self, font_id: FontId) -> FontMetrics;
-    /// Get the advance width for a glyph.
-    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>, Exception>;
-    /// Get the glyph ID for a character.
-    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
-    /// Get raster bounds for a glyph.
-    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>, Exception>;
-    /// Rasterize a glyph.
-    fn rasterize_glyph(
-        &self,
-        params: &RenderGlyphParams,
-        raster_bounds: Bounds<DevicePixels>,
-    ) -> Result<(Size<DevicePixels>, Vec<u8>), Exception>;
-    /// Layout a line of text with the given font runs.
-    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
-    /// Returns the dilation level to use for a glyph painted in the given color.
-    fn glyph_dilation_for_color(&self, _color: Hsla) -> u8 {
-        0
-    }
-}
-
-#[derive(PartialEq, Eq, Hash, Clone)]
-pub enum AtlasKey {
-    Glyph(RenderGlyphParams),
-    Svg(RenderSvgParams),
-    Image(RenderImageParams),
-}
-
-impl AtlasKey {
-    /// Returns the texture kind for this atlas key.
-    const fn texture_kind(&self) -> AtlasTextureKind {
-        match self {
-            AtlasKey::Glyph(params) => {
-                if params.is_emoji {
-                    AtlasTextureKind::Polychrome
-                } else {
-                    AtlasTextureKind::Monochrome
-                }
-            }
-            AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
-            AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
-        }
-    }
-}
-
-impl From<RenderGlyphParams> for AtlasKey {
-    fn from(params: RenderGlyphParams) -> Self {
-        Self::Glyph(params)
-    }
-}
-
-impl From<RenderSvgParams> for AtlasKey {
-    fn from(params: RenderSvgParams) -> Self {
-        Self::Svg(params)
-    }
-}
-
-impl From<RenderImageParams> for AtlasKey {
-    fn from(params: RenderImageParams) -> Self {
-        Self::Image(params)
-    }
-}
-
-pub trait PlatformAtlas {
-    /// The builder runs with the atlas locked and must not re-enter the same atlas.
-    fn get_or_insert_with<'a>(
-        &self,
-        key: AtlasKey,
-        build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>, Exception>,
-    ) -> Result<Option<AtlasTile>, Exception>;
-    fn remove(&self, key: &AtlasKey);
-}
-
-/// Allocates and releases sprite atlas tiles for a platform.
-pub trait AtlasBackend {
-    fn insert(
-        &mut self,
-        kind: AtlasTextureKind,
-        size: Size<DevicePixels>,
-        bytes: &[u8],
-    ) -> Result<AtlasTile, Exception>;
-
-    fn remove(&mut self, tile: AtlasTile);
-}
-
-/// Caches sprite atlas tiles by key using a platform backend.
-pub struct AtlasState<Backend> {
-    tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
-    pub backend: Backend,
-}
-
-impl<Backend> AtlasState<Backend> {
-    pub fn new(backend: Backend) -> Self {
-        Self { tiles_by_key: FxHashMap::default(), backend }
-    }
-}
-
-impl<Backend: Default> Default for AtlasState<Backend> {
-    fn default() -> Self {
-        Self::new(Backend::default())
-    }
-}
-
-impl<Backend: AtlasBackend> AtlasState<Backend> {
-    pub fn get_or_insert_with<'a>(
-        &mut self,
-        key: AtlasKey,
-        build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>, Exception>,
-    ) -> Result<Option<AtlasTile>, Exception> {
-        match self.tiles_by_key.entry(key) {
-            Entry::Occupied(entry) => Ok(Some(*entry.get())),
-            Entry::Vacant(entry) => {
-                let Some((size, bytes)) = build()? else {
-                    return Ok(None);
-                };
-                let tile = self.backend.insert(entry.key().texture_kind(), size, &bytes)?;
-                entry.insert(tile);
-                Ok(Some(tile))
-            }
-        }
-    }
-
-    pub fn remove(&mut self, key: &AtlasKey) {
-        if let Some(tile) = self.tiles_by_key.remove(key) {
-            self.backend.remove(tile);
-        }
-    }
-}
-
-/// Texture slots and reusable indices for a sprite atlas.
-pub struct AtlasTextureList<T> {
-    pub textures: Vec<Option<T>>,
-    pub free_list: Vec<usize>,
-}
-
-impl<T> Default for AtlasTextureList<T> {
-    fn default() -> Self {
-        Self { textures: Vec::default(), free_list: Vec::default() }
-    }
-}
-
-impl<T> ops::Index<usize> for AtlasTextureList<T> {
-    type Output = Option<T>;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        &self.textures[index]
-    }
-}
-
-impl<T> AtlasTextureList<T> {
-    #[allow(dead_code)]
-    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T> {
-        self.textures.iter_mut().flatten()
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[repr(C)]
-pub struct AtlasTile {
-    /// The texture this tile belongs to.
-    pub texture_id: AtlasTextureId,
-    /// The unique ID of this tile within its texture.
-    pub tile_id: TileId,
-    /// Padding around the tile content in pixels.
-    pub padding: u32,
-    /// The bounds of this tile within the texture.
-    pub bounds: Bounds<DevicePixels>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(C)]
-pub struct AtlasTextureId {
-    // We use u32 instead of usize for Metal Shader Language compatibility
-    /// The index of this texture in the atlas.
-    pub index: u32,
-    /// The kind of content stored in this texture.
-    pub kind: AtlasTextureKind,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(C)]
-pub enum AtlasTextureKind {
-    Monochrome = 0,
-    Polychrome = 1,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(C)]
-pub struct TileId(pub(crate) u32);
-
-impl From<etagere::AllocId> for TileId {
-    fn from(id: etagere::AllocId) -> Self {
-        Self(id.serialize())
-    }
-}
-
-impl From<TileId> for etagere::AllocId {
-    fn from(id: TileId) -> Self {
-        Self::deserialize(id.0)
-    }
-}
-
-pub struct PlatformInputHandler {
-    // lint: expect(module_cycle)
-    cx: AsyncWindowContext,
-    handler: Box<dyn InputHandler>,
-    // lint: expect(module_cycle)
-    focus_id: FocusId,
-}
-
-/// Text from an input method arrives without a key down that carries a character, so the pointer is
-/// hidden here. Empty text is a cancelled or cleared composition.
-// lint: expect(module_cycle)
-fn hide_pointer_for_text_input(text: &str, cx: &App) {
-    if text_input_hides_pointer(text) {
-        // lint: expect(module_cycle)
-        cx.platform.hide_cursor_until_mouse_moves();
-    }
-}
-
-const fn text_input_hides_pointer(text: &str) -> bool {
-    !text.is_empty()
-}
-
-impl PlatformInputHandler {
-    // lint: expect(module_cycle)
-    pub(crate) fn new(cx: AsyncWindowContext, handler: Box<dyn InputHandler>, focus_id: FocusId) -> Self {
-        Self { cx, handler, focus_id }
-    }
-
-    pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
-        // lint: expect(module_cycle)
-        self.cx.update(|window, cx| self.handler.selected_text_range(ignore_disabled_input, window, cx)).ok().flatten()
-    }
-
-    pub fn marked_text_range(&mut self) -> Option<Range<usize>> {
-        // lint: expect(module_cycle)
-        self.cx.update(|window, cx| self.handler.marked_text_range(window, cx)).ok().flatten()
-    }
-
-    pub fn text_for_range(&mut self, range_utf16: Range<usize>, adjusted: &mut Option<Range<usize>>) -> Option<String> {
-        // lint: expect(module_cycle)
-        self.cx.update(|window, cx| self.handler.text_for_range(range_utf16, adjusted, window, cx)).ok().flatten()
-    }
-
-    pub fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str) {
-        self.cx
-            // lint: expect(module_cycle)
-            .update(|window, cx| {
-                hide_pointer_for_text_input(text, cx);
-                self.handler.replace_text_in_range(replacement_range, text, window, cx);
-            })
-            .ok();
-    }
-
-    pub fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range: Option<Range<usize>>,
-    ) {
-        self.cx
-            // lint: expect(module_cycle)
-            .update(|window, cx| {
-                hide_pointer_for_text_input(new_text, cx);
-                self.handler.replace_and_mark_text_in_range(range_utf16, new_text, new_selected_range, window, cx);
-            })
-            .ok();
-    }
-
-    pub fn unmark_text(&mut self) {
-        // lint: expect(module_cycle)
-        self.cx.update(|window, cx| self.handler.unmark_text(window, cx)).ok();
-    }
-
-    pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
-        // lint: expect(module_cycle)
-        self.cx.update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx)).ok().flatten()
-    }
-
-    #[allow(dead_code)]
-    pub fn apple_press_and_hold_enabled(&mut self) -> bool {
-        self.handler.apple_press_and_hold_enabled()
-    }
-
-    // lint: expect(module_cycle)
-    pub(crate) fn dispatch_input(&mut self, input: &str, window: &mut Window, cx: &mut App) {
-        self.handler.replace_text_in_range(None, input, window, cx);
-    }
-
-    fn compute_ime_candidate_bounds(
-        marked_range: Option<Range<usize>>,
-        selection: &UTF16Selection,
-        mut bounds_for_range: impl FnMut(Range<usize>) -> Option<Bounds<Pixels>>,
-    ) -> Option<Bounds<Pixels>> {
-        if let Some(marked_range) = marked_range {
-            // Default to the start of the marked (composing) range.
-            let mut line_start = marked_range.start;
-
-            // A change in Y while walking back from the caret means we crossed into the previous
-            // visual line, so the line start is one position after it.
-            let caret = selection.range.end;
-            if let Some(caret_bounds) = bounds_for_range(caret..caret) {
-                for i in (marked_range.start..caret).rev() {
-                    if let Some(b) = bounds_for_range(i..i)
-                        && (b.origin.y - caret_bounds.origin.y).abs() > px(0.1)
-                    {
-                        line_start = i + 1;
-                        break;
-                    }
-                }
-            }
-            bounds_for_range(line_start..line_start)
-        } else {
-            // No active composition — use the selection endpoint.
-            let offset = if selection.reversed { selection.range.start } else { selection.range.end };
-            bounds_for_range(offset..offset)
-        }
-    }
-
-    // lint: expect(module_cycle)
-    pub(crate) fn selected_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
-        let marked_range = self.handler.marked_text_range(window, cx);
-        let selection = self.handler.selected_text_range(true, window, cx)?;
-        Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
-            self.handler.bounds_for_range(range, window, cx)
-        })
-    }
-
-    #[allow(unused)]
-    pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
-        // lint: expect(module_cycle)
-        self.cx.update(|window, cx| self.handler.character_index_for_point(point, window, cx)).ok().flatten()
-    }
-
-    #[allow(dead_code)]
-    // lint: expect(module_cycle)
-    pub(crate) fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool {
-        self.handler.accepts_text_input(window, cx)
-    }
-
-    /// `false` while a multi-stroke binding is pending, whatever the handler prefers, because the
-    /// next printable key may complete a binding whose prefix already bypassed the IME.
-    pub fn query_prefers_ime_for_printable_keys(&mut self) -> bool {
-        self.prefers_ime(None)
-    }
-
-    /// Like [`Self::query_prefers_ime_for_printable_keys`], but a complete binding for `keystroke`
-    /// in the focused context goes before the IME.
-    pub fn query_prefers_ime_for_keystroke(&mut self, keystroke: &Keystroke) -> bool {
-        self.prefers_ime(Some(keystroke))
-    }
-
-    fn prefers_ime(&mut self, keystroke: Option<&Keystroke>) -> bool {
-        self.cx
-            // lint: expect(module_cycle)
-            .update(|window, cx| {
-                // The next printable key may complete a chord whose prefix bypassed the IME.
-                // lint: expect(module_cycle)
-                if window.has_pending_keystrokes() || !self.handler.prefers_ime_for_printable_keys(window, cx) {
-                    return false;
-                }
-                let Some(keystroke) = keystroke else {
-                    return true;
-                };
-                // Focus may have moved since the paint that installed this handler; don't let the
-                // IME commit the character into the field that lost focus.
-                // lint: expect(module_cycle)
-                if !self.focus_id.is_focused(window) {
-                    return false;
-                }
-                // lint: expect(module_cycle)
-                !window.has_binding_for_keystroke(keystroke, cx)
-            })
-            .unwrap_or(false)
-    }
-}
-
-/// A struct representing a selection in a text buffer, in UTF16 characters.
-/// This is different from a range because the head may be before the tail.
-#[derive(Debug)]
-pub struct UTF16Selection {
-    /// The range of text in the document this selection corresponds to
-    /// in UTF16 characters.
-    pub range: Range<usize>,
-    /// Whether the head of this selection is at the start (true), or end (false)
-    /// of the range.
-    pub reversed: bool,
-}
-
-/// Text input from the platform IME; a 1:1 exposure of `NSTextInputClient`. Ranges are in UTF-16
-/// characters.
-pub trait InputHandler: 'static {
-    fn selected_text_range(
-        &mut self,
-        ignore_disabled_input: bool,
-        // lint: expect(module_cycle)
-        window: &mut Window,
-        // lint: expect(module_cycle)
-        cx: &mut App,
-    ) -> Option<UTF16Selection>;
-
-    // lint: expect(module_cycle)
-    fn marked_text_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>>;
-
-    fn text_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        adjusted_range: &mut Option<Range<usize>>,
-        // lint: expect(module_cycle)
-        window: &mut Window,
-        // lint: expect(module_cycle)
-        cx: &mut App,
-    ) -> Option<String>;
-
-    fn replace_text_in_range(
-        &mut self,
-        replacement_range: Option<Range<usize>>,
-        text: &str,
-        // lint: expect(module_cycle)
-        window: &mut Window,
-        // lint: expect(module_cycle)
-        cx: &mut App,
-    );
-
-    /// Replaces the range and marks the new text as IME 'composing' (`setMarkedText`).
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range: Option<Range<usize>>,
-        // lint: expect(module_cycle)
-        window: &mut Window,
-        // lint: expect(module_cycle)
-        cx: &mut App,
-    );
-
-    /// Remove the IME 'composing' state from the document.
-    // lint: expect(module_cycle)
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut App);
-
-    /// Screen-coordinate bounds of the range, used to position the IME candidate window.
-    fn bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        // lint: expect(module_cycle)
-        window: &mut Window,
-        // lint: expect(module_cycle)
-        cx: &mut App,
-    ) -> Option<Bounds<Pixels>>;
-
-    // lint: expect(module_cycle)
-    fn character_index_for_point(&mut self, point: Point<Pixels>, window: &mut Window, cx: &mut App) -> Option<usize>;
-
-    /// Lets an input context opt into raw key repeats; setting ApplePressAndHoldEnabled in
-    /// NSUserDefaults (as iTerm does) didn't work.
-    #[allow(dead_code)]
-    fn apple_press_and_hold_enabled(&mut self) -> bool {
-        true
-    }
-
-    /// Returns whether this handler is accepting text input to be inserted.
-    // lint: expect(module_cycle)
-    fn accepts_text_input(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
-        true
-    }
-
-    /// Route printable keys to a non-ASCII IME before keybinding matching, so bindings like `jj`
-    /// don't steal keys it should compose. `true` only where character input is expected.
-    // lint: expect(module_cycle)
-    fn prefers_ime_for_printable_keys(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
-        false
-    }
 }
 
 /// The variables that can be configured when creating a new window.
@@ -1173,7 +654,6 @@ pub enum ClipboardEntry {
     /// An image entry.
     Image(Image),
     /// A file entry.
-    // lint: expect(module_cycle)
     ExternalPaths(crate::ExternalPaths),
 }
 
@@ -1207,7 +687,6 @@ impl ClipboardItem {
         if answer.is_empty() {
             for entry in &self.entries {
                 if let ClipboardEntry::ExternalPaths(paths) = entry {
-                    // lint: expect(module_cycle)
                     for path in &paths.0 {
                         util::write_str!(answer, "{}", path.display());
                     }
@@ -1374,32 +853,8 @@ mod tests {
     use crate::ClipboardString;
 
     #[test]
-    fn text_input_hides_pointer_unless_empty() {
-        assert!(super::text_input_hides_pointer("a"));
-        assert!(super::text_input_hides_pointer("你"));
-        assert!(!super::text_input_hides_pointer(""));
-    }
-
-    #[test]
     fn clipboard_text_hash_is_deterministic() {
         assert_eq!(ClipboardString::text_hash("hello"), ClipboardString::text_hash("hello"));
         assert_ne!(ClipboardString::text_hash("hello"), ClipboardString::text_hash("hellO"));
-    }
-
-    #[test]
-    fn glyph_atlas_keys_pick_texture_kind_by_emoji() {
-        let glyph = |is_emoji| {
-            crate::AtlasKey::Glyph(crate::RenderGlyphParams {
-                font_id: crate::FontId(0),
-                glyph_id: crate::GlyphId(1),
-                font_size: crate::px(14.),
-                subpixel_variant: crate::Point::default(),
-                scale_factor: 2.,
-                is_emoji,
-                dilation: 0,
-            })
-        };
-        assert_eq!(glyph(false).texture_kind(), crate::AtlasTextureKind::Monochrome);
-        assert_eq!(glyph(true).texture_kind(), crate::AtlasTextureKind::Polychrome);
     }
 }

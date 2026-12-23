@@ -1,6 +1,5 @@
 use std::borrow;
 
-// lint: expect(module_cycle)
 use crate::app::App;
 
 /// Marker for types storable as globals; wrap a private `Global` in a newtype to restrict access.
@@ -9,14 +8,11 @@ pub trait Global: 'static {}
 /// A trait for reading a global value from the context.
 pub trait ReadGlobal {
     /// Panics if a global for that type has not been assigned.
-    // lint: expect(module_cycle)
     fn global(cx: &App) -> &Self;
 }
 
 impl<T: Global> ReadGlobal for T {
-    // lint: expect(module_cycle)
     fn global(cx: &App) -> &Self {
-        // lint: expect(module_cycle)
         cx.global::<T>()
     }
 }
@@ -66,11 +62,9 @@ pub trait BorrowAppContext {
 
 impl<C> BorrowAppContext for C
 where
-    // lint: expect(module_cycle)
     C: borrow::BorrowMut<App>,
 {
     fn set_global<G: Global>(&mut self, global: G) {
-        // lint: expect(module_cycle)
         self.borrow_mut().set_global(global);
     }
 
@@ -79,10 +73,8 @@ where
     where
         G: Global,
     {
-        // lint: expect(module_cycle)
         let mut global = self.borrow_mut().lease_global::<G>();
         let result = f(&mut global, self);
-        // lint: expect(module_cycle)
         self.borrow_mut().end_global_lease(global);
         result
     }

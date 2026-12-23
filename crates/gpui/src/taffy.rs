@@ -25,7 +25,6 @@ use taffy::style::Dimension;
 use taffy::style::LengthPercentage;
 use taffy::tree::NodeId;
 
-use crate::app::App;
 use crate::geometry::AbsoluteLength;
 use crate::geometry::Bounds;
 use crate::geometry::DefiniteLength;
@@ -41,16 +40,9 @@ use crate::util::ceil_to_device_pixel;
 use crate::util::round_half_toward_zero;
 use crate::util::round_stroke_to_device_pixel;
 use crate::util::round_to_device_pixel;
-// lint: expect(module_cycle)
-use crate::window::Window;
-
-#[rustfmt::skip]
-pub(crate) type MeasureFn =
-    // lint: expect(module_cycle)
-    dyn FnMut(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>;
 
 /// What a measure function kept between frames shares with the element it
-/// measures for (see [`Window::request_retained_measured_layout`]).
+/// measures for (see [`Window::request_retained_measured_layout`](crate::Window::request_retained_measured_layout)).
 pub trait MeasureState: 'static {
     /// Whether measuring writes to the state, so that what a measurement
     /// leaves behind depends on the ones before it.
@@ -80,8 +72,7 @@ enum NodeMeasure<M> {
 
 /// Nodes persist across frames so Taffy's cache skips unchanged subtrees.
 /// `M` is the measure function, generic so tests can run without a window.
-// lint: expect(module_cycle)
-pub(crate) struct TaffyLayoutEngine<M = Box<MeasureFn>> {
+pub(crate) struct TaffyLayoutEngine<M> {
     taffy: TaffyTree,
     nodes: SecondaryMap<DefaultKey, Node<M>>,
     scopes: FxHashMap<u64, LayoutScope>,
@@ -139,23 +130,6 @@ const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by constructio
 
 fn node_key(id: NodeId) -> DefaultKey {
     id.into()
-}
-
-impl TaffyLayoutEngine {
-    pub(crate) fn compute_layout(
-        &mut self,
-        id: LayoutId,
-        available_space: Size<AvailableSpace>,
-        // lint: expect(module_cycle)
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        // lint: expect(module_cycle)
-        let scale_factor = window.scale_factor();
-        self.compute(id, available_space, scale_factor, |measure, known_dimensions, available_space| {
-            measure(known_dimensions, available_space, window, cx)
-        });
-    }
 }
 
 impl<M> TaffyLayoutEngine<M> {
@@ -400,7 +374,7 @@ impl<M> TaffyLayoutEngine<M> {
         }
     }
 
-    fn compute(
+    pub(crate) fn compute(
         &mut self,
         id: LayoutId,
         available_space: Size<AvailableSpace>,
@@ -899,8 +873,10 @@ impl From<Size<Pixels>> for Size<AvailableSpace> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::hash::BuildHasher as _;
     use std::rc::Rc;
 
+    use rustc_hash::FxBuildHasher;
     use taffy::style;
 
     use super::AvailableSpace;
@@ -912,7 +888,6 @@ mod tests {
     use crate::AlignItems;
     use crate::Bounds;
     use crate::Display;
-    use crate::ElementId;
     use crate::FlexDirection;
     use crate::FlexWrap;
     use crate::JustifyContent;
@@ -920,7 +895,6 @@ mod tests {
     use crate::Position;
     use crate::Size;
     use crate::Style;
-    use crate::extend_path_hash;
     use crate::point;
     use crate::px;
     use crate::relative;
@@ -1028,7 +1002,7 @@ mod tests {
         }
 
         fn request(&mut self, spec: &Spec, parent: Parent, rem_size: Pixels, requested: &mut Requested) -> LayoutId {
-            let scope = spec.id.map_or(parent.scope, |id| extend_path_hash(parent.scope, &ElementId::Integer(id)));
+            let scope = spec.id.map_or(parent.scope, |id| FxBuildHasher.hash_one((parent.scope, id)));
             let id = match &spec.kind {
                 Kind::Container(children) => {
                     let this = Parent { scope, hidden: parent.hidden || spec.style.display == Display::None };

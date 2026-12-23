@@ -9,7 +9,6 @@ use super::div::StatefulInteractiveElement;
 use crate::app::App;
 use crate::assets::RenderImage;
 use crate::element::Element;
-use crate::element::GlobalElementId;
 use crate::element::IntoElement;
 use crate::elements::div::InteractiveElement;
 use crate::elements::div::Interactivity;
@@ -26,6 +25,7 @@ use crate::style::StyleRefinement;
 use crate::styled::Styled;
 use crate::taffy::LayoutId;
 use crate::window::ElementId;
+use crate::window::GlobalElementId;
 use crate::window::Hitbox;
 use crate::window::Window;
 

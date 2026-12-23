@@ -1,3 +1,4 @@
+use std::f32::consts::TAU;
 use std::fmt::Debug;
 use std::iter::Peekable;
 use std::ops::Add;
@@ -10,11 +11,11 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::atlas::AtlasTextureId;
+use crate::atlas::AtlasTile;
 use crate::bounds_tree::BoundsTree;
 use crate::color::Background;
 use crate::color::Hsla;
-// lint: expect(module_cycle)
-use crate::elements::Transformation;
 use crate::geometry::Bounds;
 use crate::geometry::ContentMask;
 use crate::geometry::Corners;
@@ -24,8 +25,10 @@ use crate::geometry::Point;
 use crate::geometry::Radians;
 use crate::geometry::ScaledPixels;
 use crate::geometry::Size;
-use crate::platform::AtlasTextureId;
-use crate::platform::AtlasTile;
+use crate::geometry::point;
+use crate::geometry::px;
+use crate::geometry::radians;
+use crate::geometry::size;
 
 pub(crate) type DrawOrder = u32;
 
@@ -152,9 +155,7 @@ impl Scene {
             if let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) {
                 sprite.transformation = animation
                     .base
-                    // lint: expect(module_cycle)
                     .turned(animation.period, elapsed)
-                    // lint: expect(module_cycle)
                     .into_matrix(animation.center, animation.scale_factor);
             }
         }
@@ -740,12 +741,12 @@ impl TransformationMatrix {
     }
 
     /// Move the origin by a given point.
-    pub(crate) fn translate(self, point: Point<ScaledPixels>) -> Self {
+    fn translate(self, point: Point<ScaledPixels>) -> Self {
         self.compose(Self { rotation_scale: [[1.0, 0.0], [0.0, 1.0]], translation: [point.x.0, point.y.0] })
     }
 
     /// Clockwise rotation in radians around the origin.
-    pub(crate) fn rotate(self, angle: Radians) -> Self {
+    fn rotate(self, angle: Radians) -> Self {
         self.compose(Self {
             rotation_scale: [[angle.0.cos(), -angle.0.sin()], [angle.0.sin(), angle.0.cos()]],
             translation: [0.0, 0.0],
@@ -753,7 +754,7 @@ impl TransformationMatrix {
     }
 
     /// Scale around the origin.
-    pub(crate) fn scale(self, size: Size<f32>) -> Self {
+    fn scale(self, size: Size<f32>) -> Self {
         self.compose(Self { rotation_scale: [[size.width, 0.0], [0.0, size.height]], translation: [0.0, 0.0] })
     }
 
@@ -811,11 +812,43 @@ pub struct MonochromeSprite {
     pub(crate) transformation: TransformationMatrix,
 }
 
+/// A transformation to apply to an SVG element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transformation {
+    scale: Size<f32>,
+    translate: Point<Pixels>,
+    rotate: Radians,
+}
+
+impl Default for Transformation {
+    fn default() -> Self {
+        Self { scale: size(1.0, 1.0), translate: point(px(0.0), px(0.0)), rotate: radians(0.0) }
+    }
+}
+
+impl Transformation {
+    /// This transformation turned clockwise by as much of a full turn as `elapsed` is into `period`.
+    fn turned(self, period: Duration, elapsed: Duration) -> Self {
+        // Reduce modulo the period before f32 conversion, which loses sub-second precision at scale.
+        let turn =
+            Duration::from_nanos((elapsed.as_nanos() % period.as_nanos()) as u64).as_secs_f32() / period.as_secs_f32();
+        Self { rotate: radians(self.rotate.0 + TAU * turn), ..self }
+    }
+
+    pub(crate) fn into_matrix(self, center: Point<Pixels>, scale_factor: f32) -> TransformationMatrix {
+        //Note: if you read this as a sequence of matrix multiplications, start from the bottom
+        TransformationMatrix::unit()
+            .translate(center.scale(scale_factor) + self.translate.scale(scale_factor))
+            .rotate(self.rotate)
+            .scale(self.scale)
+            .translate(center.scale(-scale_factor))
+    }
+}
+
 /// A continuous rotation the window applies to a sprite right before every
 /// present, so the scene can be presented again without being redrawn.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct SpriteAnimation {
-    // lint: expect(module_cycle)
     base: Transformation,
     period: Duration,
     center: Point<Pixels>,
@@ -825,7 +858,6 @@ pub(crate) struct SpriteAnimation {
 
 impl SpriteAnimation {
     /// `period` must not be zero.
-    // lint: expect(module_cycle)
     pub(crate) const fn new(base: Transformation, period: Duration, center: Point<Pixels>, scale_factor: f32) -> Self {
         Self { base, period, center, scale_factor, sprite_index: usize::MAX }
     }

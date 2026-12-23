@@ -2,16 +2,9 @@
 //! [`Render::render()`] and dropped with its callbacks before the next.
 
 use std::any::Any;
-use std::fmt;
-use std::fmt::Debug;
-use std::fmt::Display;
-use std::hash::Hash;
-use std::hash::Hasher;
 use std::iter;
 use std::mem;
-use std::ops::Deref;
 use std::panic;
-use std::sync::Arc;
 
 use crate::app::App;
 use crate::app::Context;
@@ -20,13 +13,14 @@ use crate::geometry::Bounds;
 use crate::geometry::Pixels;
 use crate::geometry::Point;
 use crate::geometry::Size;
-use crate::key_dispatch::DispatchNodeId;
 use crate::style::Style;
 use crate::taffy::AvailableSpace;
 use crate::taffy::LayoutId;
 use crate::util::FluentBuilder;
+use crate::window::DispatchNodeId;
 use crate::window::ElementId;
 use crate::window::FocusHandle;
+use crate::window::GlobalElementId;
 use crate::window::Window;
 use crate::window::with_element_arena;
 
@@ -140,79 +134,6 @@ pub trait ParentElement {
     {
         self.extend(children.into_iter().map(IntoElement::into_any_element));
         self
-    }
-}
-
-/// The path hash is computed once at build: each id is looked up in two frames' state maps and recorded per draw,
-/// and re-hashing the whole path every time was a visible share of a frame on deep trees.
-#[derive(Clone, Debug)]
-pub struct GlobalElementId {
-    ids: Arc<[ElementId]>,
-    hash: u64,
-}
-
-/// Path hashes are folded from this with [`extend_path_hash`], so the window keeps each id-stack prefix's hash
-/// and never re-hashes a path.
-pub(crate) const EMPTY_PATH_HASH: u64 = 0;
-
-/// The hash of the path `prefix` + `id`, given the hash of `prefix`.
-pub(crate) fn extend_path_hash(prefix: u64, id: &ElementId) -> u64 {
-    use std::hash::Hash as _;
-    use std::hash::Hasher as _;
-    let mut hasher = rustc_hash::FxHasher::with_seed(prefix as usize);
-    id.hash(&mut hasher);
-    hasher.finish()
-}
-
-impl GlobalElementId {
-    fn new(ids: &[ElementId]) -> Self {
-        let hash = ids.iter().fold(EMPTY_PATH_HASH, extend_path_hash);
-        Self::with_hash(ids, hash)
-    }
-
-    /// `ids` with its hash already known, as the window's id stack keeps it.
-    pub(crate) fn with_hash(ids: &[ElementId], hash: u64) -> Self {
-        Self { ids: Arc::from(ids), hash }
-    }
-}
-
-impl Default for GlobalElementId {
-    fn default() -> Self {
-        Self::new(&[])
-    }
-}
-
-impl Deref for GlobalElementId {
-    type Target = [ElementId];
-
-    fn deref(&self) -> &Self::Target {
-        &self.ids
-    }
-}
-
-impl PartialEq for GlobalElementId {
-    fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash && (Arc::ptr_eq(&self.ids, &other.ids) || self.ids == other.ids)
-    }
-}
-
-impl Eq for GlobalElementId {}
-
-impl Hash for GlobalElementId {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.hash);
-    }
-}
-
-impl Display for GlobalElementId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, element_id) in self.ids.iter().enumerate() {
-            if i > 0 {
-                write!(f, ".")?;
-            }
-            write!(f, "{element_id}")?;
-        }
-        Ok(())
     }
 }
 

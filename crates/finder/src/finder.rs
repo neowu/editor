@@ -262,7 +262,7 @@ impl Finder {
         cx: &mut Context<Self>,
     ) -> Self {
         let scope = delegate.scope;
-        let width = Rems::from_pixels(Self::modal_max_width(window), window);
+        let width = Rems::from_pixels(Self::modal_max_width(window), window.rem_size());
         let picker = Self::new_picker(delegate, width, window, cx);
         let picker_focus_handle = picker.focus_handle(cx);
         picker.update(cx, |picker, cx| {

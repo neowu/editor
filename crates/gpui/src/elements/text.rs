@@ -10,7 +10,6 @@ use smallvec::SmallVec;
 
 use crate::app::App;
 use crate::element::Element;
-use crate::element::GlobalElementId;
 use crate::element::IntoElement;
 use crate::geometry::Bounds;
 use crate::geometry::Pixels;
@@ -29,6 +28,7 @@ use crate::text_system::TruncateFrom;
 use crate::text_system::WrappedLine;
 use crate::text_system::WrappedLineLayout;
 use crate::window::ElementId;
+use crate::window::GlobalElementId;
 use crate::window::Window;
 
 impl Element for &'static str {

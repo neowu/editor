@@ -1,11 +1,11 @@
 use crate::app::App;
 use crate::element::AnyElement;
 use crate::element::Element;
-use crate::element::GlobalElementId;
 use crate::element::IntoElement;
 use crate::geometry::Bounds;
 use crate::geometry::Pixels;
 use crate::taffy::LayoutId;
+use crate::window::GlobalElementId;
 use crate::window::Window;
 
 /// Builds a `Deferred` element, which delays the layout and paint of its child.

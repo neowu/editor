@@ -42,7 +42,6 @@ pub use list::ListSizingBehavior;
 pub use list::ListState;
 pub use list::list;
 pub use svg::Svg;
-pub use svg::Transformation;
 pub use svg::svg;
 pub use text::StyledText;
 pub use text::TextLayout;

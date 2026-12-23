@@ -16,13 +16,12 @@ use crate::app::Reservation;
 use crate::app::VisualContext;
 use crate::app::entity_map::Entity;
 use crate::app::entity_map::EntityId;
+use crate::app::global::Global;
 // lint: expect(module_cycle)
 use crate::element::Render;
 use crate::executor::BackgroundExecutor;
-// lint: expect(module_cycle)
 use crate::executor::ForegroundExecutor;
 use crate::executor::Task;
-use crate::global::Global;
 // lint: expect(module_cycle)
 use crate::view::AnyView;
 // lint: expect(module_cycle)
