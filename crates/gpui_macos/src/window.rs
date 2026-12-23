@@ -43,7 +43,6 @@ use gpui::Size;
 use gpui::WindowAppearance;
 use gpui::WindowBackgroundAppearance;
 use gpui::WindowBounds;
-use gpui::WindowControlArea;
 use gpui::WindowKind;
 use gpui::WindowParams;
 use gpui::WindowVisibility;
@@ -1522,8 +1521,6 @@ impl PlatformWindow for MacWindow {
     fn on_close(&self, callback: Box<dyn FnOnce()>) {
         self.0.as_ref().lock().close_callback = Some(callback);
     }
-
-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {}
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().appearance_changed_callback = Some(callback);

@@ -356,7 +356,6 @@ pub use window::PaintQuad;
 pub use window::PaintRecording;
 pub use window::WeakFocusHandle;
 pub use window::Window;
-pub use window::WindowControlArea;
 pub use window::WindowHandle;
 pub use window::WindowId;
 pub use window::fill;

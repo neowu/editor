@@ -5,7 +5,6 @@ use gpui::InteractiveElement as _;
 use gpui::MouseButton;
 use gpui::Stateful;
 use gpui::StatefulInteractiveElement as _;
-use gpui::WindowControlArea;
 
 thread_local! {
     /// Set by a left press inside a drag area, consumed by the first drag
@@ -17,7 +16,6 @@ thread_local! {
 /// handle the mouse themselves must stop mouse-down propagation.
 pub fn window_drag_area(element: Stateful<Div>) -> Stateful<Div> {
     element
-        .window_control_area(WindowControlArea::Drag)
         .on_mouse_down(MouseButton::Left, |_, _, _| WINDOW_MOVE_PENDING.set(true))
         .on_mouse_up(MouseButton::Left, |_, _, _| WINDOW_MOVE_PENDING.set(false))
         .on_mouse_move(|event, window, _| {

@@ -64,8 +64,6 @@ use crate::window::DispatchEventResult;
 use crate::window::FocusId;
 // lint: expect(module_cycle)
 use crate::window::Window;
-// lint: expect(module_cycle)
-use crate::window::WindowControlArea;
 
 mod app_menu;
 mod keystroke;
@@ -313,8 +311,6 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Calls may be spurious; runs on the main thread outside any window update.
     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
-    // lint: expect(module_cycle)
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     // lint: expect(module_cycle)

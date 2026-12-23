@@ -74,7 +74,6 @@ use crate::window::HitboxBehavior;
 use crate::window::HitboxId;
 use crate::window::TooltipId;
 use crate::window::Window;
-use crate::window::WindowControlArea;
 
 const DRAG_THRESHOLD: f64 = 2.;
 const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
@@ -325,12 +324,6 @@ impl Interactivity {
         self.hitbox_behavior = HitboxBehavior::BlockMouse;
     }
 
-    /// Set the bounds of this element as a window control area for the platform window.
-    /// The imperative API equivalent to [`InteractiveElement::window_control_area`].
-    const fn window_control_area(&mut self, area: WindowControlArea) {
-        self.window_control = Some(area);
-    }
-
     /// See [`Hitbox::is_hovered`] for details.
     const fn block_mouse_except_scroll(&mut self) {
         self.hitbox_behavior = HitboxBehavior::BlockMouseExceptScroll;
@@ -466,7 +459,6 @@ impl Interactivity {
 
     fn should_insert_hitbox(&self, style: &Style) -> bool {
         self.hitbox_behavior != HitboxBehavior::Normal
-            || self.window_control.is_some()
             || style.mouse_cursor.is_some()
             || self.group.is_some()
             || self.scroll_offset.is_some()
@@ -598,10 +590,6 @@ impl Interactivity {
 
                                     if let Some(group) = self.group.clone() {
                                         GroupHitboxes::push(group, hitbox.id, cx);
-                                    }
-
-                                    if let Some(area) = self.window_control {
-                                        window.insert_window_control_hitbox(area, hitbox.clone());
                                     }
 
                                     self.paint_mouse_listeners(hitbox, element_state.as_mut(), window, cx);
@@ -1474,13 +1462,6 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Set the bounds of this element as a window control area for the platform window.
-    /// The fluent API equivalent to [`Interactivity::window_control_area`].
-    fn window_control_area(mut self, area: WindowControlArea) -> Self {
-        self.interactivity().window_control_area(area);
-        self
-    }
-
     /// See [`Hitbox::is_hovered`] for details.
     fn block_mouse_except_scroll(mut self) -> Self {
         self.interactivity().block_mouse_except_scroll();
@@ -1939,7 +1920,6 @@ pub struct Interactivity {
     pub(crate) hover_listener: Option<Box<dyn Fn(&bool, &mut Window, &mut App)>>,
     pub(crate) tooltip_builder: Option<TooltipBuilder>,
     pub(crate) tooltip_show_delay: Option<Duration>,
-    pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,

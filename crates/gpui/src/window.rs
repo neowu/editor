@@ -130,7 +130,6 @@ pub(crate) use hitbox::HitTest;
 pub use hitbox::Hitbox;
 pub use hitbox::HitboxBehavior;
 pub use hitbox::HitboxId;
-pub use hitbox::WindowControlArea;
 pub use paint::PaintQuad;
 pub use paint::PaintRecording;
 pub use paint::fill;
@@ -456,7 +455,6 @@ pub(crate) struct Frame {
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     hitboxes: Vec<Hitbox>,
-    window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     deferred_draws: Vec<DeferredDraw>,
     input_handlers: Vec<Option<PlatformInputHandler>>,
     tooltip_requests: Vec<Option<TooltipRequest>>,
@@ -503,7 +501,6 @@ impl Frame {
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
-            window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
             tooltip_requests: Vec::new(),
@@ -526,7 +523,6 @@ impl Frame {
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
         self.hitboxes.clear();
-        self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         // lint: expect(module_cycle)
         self.tab_stops.clear();
@@ -1022,26 +1018,6 @@ impl Window {
                 Err(error) => {
                     log::error!("{error:#}");
                     DispatchEventResult::default()
-                }
-            })
-        });
-        platform_window.on_hit_test_window_control({
-            let mut cx = cx.to_async();
-            Box::new(move || {
-                let result = handle.update(&mut cx, |_, window, _cx| {
-                    for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                        if window.mouse_hit_test.ids.contains(&hitbox.id) {
-                            return Some(*area);
-                        }
-                    }
-                    None
-                });
-                match result {
-                    Ok(area) => area,
-                    Err(error) => {
-                        log::error!("{error:#}");
-                        None
-                    }
                 }
             })
         });
@@ -2374,10 +2350,6 @@ impl Window {
         let hitbox = Hitbox { id, bounds, content_mask, behavior };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
-    }
-
-    pub(crate) fn insert_window_control_hitbox(&mut self, area: WindowControlArea, hitbox: Hitbox) {
-        self.next_frame.window_control_hitboxes.push((area, hitbox));
     }
 
     pub fn set_key_context(&mut self, context: KeyContext) {
