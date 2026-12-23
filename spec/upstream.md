@@ -153,10 +153,10 @@ Directions the fork deliberately doesn't follow, even in kept crates:
 
 ## Status
 
-- Last reviewed Zed commit: `ea378e1a6` (2026-12-19). The next pass
-  starts at `git log --reverse ea378e1a6..upstream/main`.
-- Last reviewed gpui commit: `0ca31732c` (2026-12-19). The next pass
-  starts at `git log --reverse 0ca31732c..gpui/main`.
+- Last reviewed Zed commit: `dc2520c23` (2026-12-23). The next pass
+  starts at `git log --reverse dc2520c23..upstream/main`.
+- Last reviewed gpui commit: `e73b3faaf` (2026-12-23). The next pass
+  starts at `git log --reverse e73b3faaf..gpui/main`.
 - Renderer series, partly taken: #66806 and #66807 are ported. Still open:
   #66809 (path rendering without MSAA or an intermediate texture) with
   #66811 (depth buffer to cut overdraw), the main Metal win; they trade
@@ -355,5 +355,21 @@ Directions the fork deliberately doesn't follow, even in kept crates:
     on it), gpui#771 and gpui#804 (`gpui_scheduler`), gpui#638 and gpui#751
     (no accessibility tree), gpui#783 and gpui#784 (no window hover or GPU
     specs), gpui#811 (no percentage padding on a scroll container).
+- From the `dc2520c23` pass: nothing to take (tabular data preview, CI and
+  Windows builds).
+- From the gpui `e73b3faaf` pass: gpui#799 is ported. gpui#935 (window control
+  hit testing made optional) became its removal: only Windows asks for it.
+  - In the fork but unreachable today, cheap to harden: gpui#890 (an entity
+    whose window closes in the update that created it panics if its type has
+    an `observe_new` observer; inserting a reserved entity doesn't notify
+    `observe_new`), and from gpui#920 the effect flush after the launch, reopen
+    and notification click callbacks (their handlers only spawn or update a
+    window).
+  - Not taken: the rest of gpui#920 (context traits scoped to closures; a
+    rewrite), gpui#846 (angle constructors; the fork rotates by turns in one
+    place).
+  - Not applicable: gpui#753 (no touch input), gpui#845 (no uniform height
+    hint), gpui#956 (one test uses a unique pasteboard), and the test harness
+    series (gpui#888, gpui#893, gpui#921 to gpui#938; no test contexts).
 - Watch: #66487 (parallel LSP loads), reverted upstream as #66517. Revisit
   if it lands again.
